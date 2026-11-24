@@ -125,6 +125,7 @@ convention = "google"
 "dashboard/**" = ["D", "I"]
 # Feature modules still catching up to the release docstring bar; tracked separately.
 "src/genai_opt/adapters/simple_system_prompt_genome/**" = ["D"]
+"src/genai_opt/adapters/langchain_agent_genome/**" = ["D"]
 "src/genai_opt/optimizer_engine/checkpointer/sqlite_checkpointer.py" = ["D"]
 "src/genai_opt/optimizer_engine/dashboard.py" = ["D"]
 "src/genai_opt/optimizer_engine/dashboard_api.py" = ["D"]
