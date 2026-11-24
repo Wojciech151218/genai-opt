@@ -68,6 +68,11 @@ dev = [
     "twine>=5.1",
     "pre-commit",
 ]
+docs-helper = [
+    "langchain-community>=0.3",
+    "langchain-text-splitters>=0.3",
+    "sqlite-vec>=0.1",
+]
 
 [tool.setuptools.dynamic]
 version = { attr = "genai_opt.__version__" }
@@ -121,6 +126,7 @@ convention = "google"
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D"]
 "experiments/**" = ["D"]
+"experiments/docs-helper/docs_helper_experiment.py" = ["E402"]
 # Example UI and checkout-only tooling are not part of the installable public API.
 "dashboard/**" = ["D", "I"]
 # Feature modules still catching up to the release docstring bar; tracked separately.

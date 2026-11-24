@@ -20,3 +20,6 @@ venv/
 
 # Checkpoints
 .checkpoints/
+
+# docs-helper local clone + vector DB
+experiments/docs-helper/data/
