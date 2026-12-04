@@ -2,16 +2,52 @@ from __future__ import annotations
 
 import re
 import statistics
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Literal
+from pathlib import Path
+from random import choice
+from typing import Any, Literal
 
+from langchain.chat_models import init_chat_model
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
+from genai_opt.adapters.simple_system_prompt_genome import (
+    SimpleSystemPromptGenome,
+    SimpleSystemPromptPhenotype,
+    SystemPrompt,
+    crossover_prompt_function,
+    invoke_task_message_function,
+    mutate_prompt_function,
+    render_system_prompt,
+)
 from genai_opt.adapters.simple_system_prompt_genome.helpers import AdapterResult, extract_parsed
+from genai_opt.env import load_openai_api_key
+from genai_opt.optimizer_engine import (
+    ExperimentBuilder,
+    FilesystemCheckpointer,
+    Population,
+    ReproductionPolicy,
+    SqliteCheckpointer,
+    TerminalController,
+    WebSocketExperimentController,
+    cycle_seeds_initial_population,
+    cycle_seeds_initial_population_strategy,
+    generational_reproduction,
+    iteration_limited_convergence,
+    random_mutation,
+    tournament_selection,
+)
+
+DEFAULT_ITERATIONS = 5
+DEFAULT_MUTATION_RATE = 0.35
+DEFAULT_POPULATION_SIZE = 8
+DEFAULT_MODEL = "gpt-4o-mini"
+CHECKPOINT_DB = ".checkpoints/synthetic_data_experiment.db"
 
 PaymentMethod = Literal["card", "wire_transfer", "wallet", "bnpl"]
 CountryCode = Literal["US", "GB", "DE", "PL", "JP"]
@@ -34,6 +70,76 @@ MAX_DISCOUNT_RATIO = 0.50
 AMOUNT_TOLERANCE = 0.02
 TARGET_SUSPICIOUS_RATIO = 0.25
 TARGET_UNIQUE_CATEGORIES = 5
+
+SYNTHETIC_SCENARIOS: tuple[str, ...] = (
+    "cross-border consumer electronics, SaaS subscriptions, and travel bookings",
+    "seasonal retail flash sales spanning groceries, fashion, home office, and luxury goods",
+    "digital marketplace orders mixing everyday micro-purchases with high-ticket wire transfers",
+    "omnichannel retail transactions across North America, Europe, and Japan",
+)
+
+SEED_SYSTEM_PROMPTS: tuple[str, ...] = (
+    "You generate synthetic e-commerce transaction datasets for analytics testing.",
+    (
+        "You are a financial QA data generator. Ensure every transaction has exact "
+        "arithmetic: total_amount must equal quantity * unit_price - discount."
+    ),
+    (
+        "You create diverse synthetic retail records. Never repeat customer IDs, "
+        "merchant names, or boilerplate phrasing across rows."
+    ),
+    (
+        "You simulate payment risk datasets. Include a realistic minority of suspicious "
+        "transactions with concrete fraud indicators in risk_note."
+    ),
+    (
+        "You generate international e-commerce orders. Match each country strictly to "
+        "its settlement currency and cover card, wire_transfer, wallet, and bnpl."
+    ),
+    (
+        "You design benchmark datasets for anomaly detection. Vary order sizes from "
+        "small everyday purchases to large high-value orders."
+    ),
+    (
+        "You are a synthetic data engineer. Produce clean, realistic merchant names "
+        "across multiple product categories without placeholder labels."
+    ),
+    (
+        "You synthesize structured transaction logs. Balance normal routine notes with "
+        "plausible fraud scenarios and respect discount caps."
+    ),
+)
+
+MUTATE_PROMPT = """\
+You evolve system prompts for a synthetic e-commerce dataset generator.
+
+Improve the prompt below so the generated transaction batch achieves higher quality:
+- Exact cross-field math (total_amount = round(quantity * unit_price - discount, 2), \
+discount <= 50% of subtotal, unique transaction_id, country-to-currency match).
+- High diversity across merchants, customers, categories, order amounts, and \
+distinct vocabulary in risk_note (avoid repetitive templates).
+- Balanced target distribution (~25% is_suspicious=true with plausible fraud signals \
+and coverage of card, wire_transfer, wallet, and bnpl).
+
+Current system prompt:
+{system_prompt}
+
+Return one improved, concise, actionable system prompt."""
+
+CROSSOVER_PROMPT = """\
+You combine two system prompts for a synthetic e-commerce dataset generator.
+
+Merge the strongest rules and strategies from both prompts into a single unified \
+system prompt that enforces exact field arithmetic, rich entity/text diversity, \
+realistic fraud scenarios (~25% suspicious), and full payment-method coverage.
+
+Prompt A:
+{prompt_a}
+
+Prompt B:
+{prompt_b}
+
+Return one unified system prompt."""
 
 EVALUATE_PROMPT = """\
 You are a senior data quality and fraud-analytics judge evaluating a synthetic \
@@ -218,3 +324,193 @@ def evaluate_synthetic_batch_function(
         return AdapterResult(deterministic.total + judge_score, raw=result)
 
     return evaluate
+
+
+def build_synthetic_data_task_message(scenario: str | None = None) -> HumanMessage:
+    selected_scenario = scenario or choice(SYNTHETIC_SCENARIOS)
+    return HumanMessage(
+        content=(
+            f"Generate {TARGET_BATCH_SIZE} synthetic e-commerce transactions for {selected_scenario}. "
+            "Ensure unique transaction IDs, strict country-currency pairing (US/USD, GB/GBP, DE/EUR, "
+            "PL/PLN, JP/JPY), exact total_amount = round(quantity * unit_price - discount, 2) with "
+            "discount <= 50% of subtotal, diverse merchants/categories/notes, all four payment methods "
+            "(card, wire_transfer, wallet, bnpl), and roughly 25% suspicious anomaly records."
+        )
+    )
+
+
+def create_synthetic_data_genome(
+    llm: BaseChatModel,
+    system_prompt: SystemPrompt,
+    *,
+    task_message: HumanMessage | None = None,
+) -> SimpleSystemPromptGenome[SyntheticTransactionsBatch]:
+    task = task_message or build_synthetic_data_task_message()
+    phenotype = SimpleSystemPromptPhenotype(system_prompt=system_prompt, llm=llm)
+    return SimpleSystemPromptGenome(
+        phenotype=phenotype,
+        invocation_schema=SyntheticTransactionsBatch,
+        invoke_function=invoke_task_message_function(task, SyntheticTransactionsBatch),
+        evaluate_function=evaluate_synthetic_batch_function(llm),
+        mutate_function=mutate_prompt_function(MUTATE_PROMPT, llm),
+        crossover_function=crossover_prompt_function(CROSSOVER_PROMPT, llm),
+    )
+
+
+def synthetic_data_checkpoint_restore_context(
+    llm: BaseChatModel,
+    task_message: HumanMessage,
+) -> dict[str, Any]:
+    """Collaborators a checkpointed synthetic-data genome needs to restore."""
+    return {
+        "invocation_schema": SyntheticTransactionsBatch,
+        "invoke_function": invoke_task_message_function(task_message, SyntheticTransactionsBatch),
+        "evaluate_function": evaluate_synthetic_batch_function(llm),
+        "mutate_function": mutate_prompt_function(MUTATE_PROMPT, llm),
+        "crossover_function": crossover_prompt_function(CROSSOVER_PROMPT, llm),
+        "llm": llm,
+    }
+
+
+def create_synthetic_data_initial_population(
+    llm: BaseChatModel,
+    population_size: int = DEFAULT_POPULATION_SIZE,
+    *,
+    shared_task: HumanMessage | None = None,
+) -> Population[SimpleSystemPromptPhenotype, SyntheticTransactionsBatch]:
+    task_message = shared_task or build_synthetic_data_task_message()
+    return cycle_seeds_initial_population(
+        SEED_SYSTEM_PROMPTS,
+        lambda seed: create_synthetic_data_genome(llm, seed, task_message=task_message),
+        population_size=population_size,
+    )
+
+
+def build_synthetic_data_experiment(
+    llm: BaseChatModel,
+    *,
+    iterations: int = DEFAULT_ITERATIONS,
+    mutation_rate: float = DEFAULT_MUTATION_RATE,
+    population_size: int = DEFAULT_POPULATION_SIZE,
+    shared_task: HumanMessage | None = None,
+    checkpoint_dir: str | Path | None = None,
+) -> ExperimentBuilder[SimpleSystemPromptPhenotype, SyntheticTransactionsBatch]:
+    """Assemble the synthetic data experiment without running it."""
+    task_message = shared_task or build_synthetic_data_task_message()
+    return ExperimentBuilder(
+        inital_population_strategy=cycle_seeds_initial_population_strategy(
+            SEED_SYSTEM_PROMPTS,
+            lambda seed: create_synthetic_data_genome(llm, seed, task_message=task_message),
+            population_size=population_size,
+        ),
+        convergence_criterion=iteration_limited_convergence(iterations),
+        mutation_policy=random_mutation(mutation_rate),
+        reproduction_policy=ReproductionPolicy(
+            generational_reproduction(population_size),
+            tournament_selection,
+        ),
+        checkpointer=FilesystemCheckpointer(
+            checkpoint_dir,
+            restore_context=synthetic_data_checkpoint_restore_context(llm, task_message),
+        )
+        if checkpoint_dir
+        else None,
+        experiment_controller=TerminalController(),
+    )
+
+
+def run_synthetic_data_experiment(
+    llm: BaseChatModel | None = None,
+    *,
+    model: str = DEFAULT_MODEL,
+    api_key: str | None = None,
+    iterations: int = DEFAULT_ITERATIONS,
+    mutation_rate: float = DEFAULT_MUTATION_RATE,
+    population_size: int = DEFAULT_POPULATION_SIZE,
+    checkpoint_db: str = CHECKPOINT_DB,
+    experiment_id: str | None = None,
+    websocket_host: str = "localhost",
+    websocket_port: int = 8765,
+    launch_ui: bool = False,
+) -> Population[SimpleSystemPromptPhenotype, SyntheticTransactionsBatch]:
+    chat_model = llm or init_chat_model(
+        model,
+        temperature=0.8,
+        api_key=load_openai_api_key(api_key=api_key),
+    )
+    task_message = build_synthetic_data_task_message()
+    resolved_experiment_id = experiment_id or str(uuid.uuid4())
+    restore_genome = create_synthetic_data_genome(
+        chat_model,
+        SEED_SYSTEM_PROMPTS[0],
+        task_message=task_message,
+    )
+
+    builder = ExperimentBuilder(
+        inital_population_strategy=cycle_seeds_initial_population_strategy(
+            SEED_SYSTEM_PROMPTS,
+            lambda seed: create_synthetic_data_genome(chat_model, seed, task_message=task_message),
+            population_size=population_size,
+        ),
+        convergence_criterion=iteration_limited_convergence(iterations),
+        mutation_policy=random_mutation(mutation_rate),
+        reproduction_policy=ReproductionPolicy(
+            generational_reproduction(population_size),
+            tournament_selection,
+        ),
+        checkpointer=SqliteCheckpointer(
+            db_path=checkpoint_db,
+            experiment_id=resolved_experiment_id,
+            genome=restore_genome,
+        ),
+        experiment_controller=WebSocketExperimentController(host=websocket_host, port=websocket_port),
+    )
+    if launch_ui:
+        builder.start_dashboard()
+
+    engine = builder.build().from_checkpoint()
+    return engine.run()
+
+
+def format_synthetic_batch_summary(batch: SyntheticTransactionsBatch) -> str:
+    records = batch.records
+    valid_count = sum(1 for r in records if is_valid_transaction(r))
+    suspicious_count = sum(1 for r in records if r.is_suspicious)
+    lines = [
+        f"Records: {len(records)} (valid: {valid_count}, suspicious: {suspicious_count})",
+    ]
+    for record in records[:3]:
+        flag = "SUSPICIOUS" if record.is_suspicious else "NORMAL"
+        lines.append(
+            f"- [{flag}] {record.transaction_id} | {record.merchant_name} ({record.category}) | "
+            f"{record.total_amount:.2f} {record.currency} via {record.payment_method}"
+        )
+    return "\n".join(lines)
+
+
+def print_best_result(
+    population: Population[SimpleSystemPromptPhenotype, SyntheticTransactionsBatch],
+) -> None:
+    best_genome, best_fitness = max(
+        population.get_genome_fitness(),
+        key=lambda item: item[1],
+    )
+    batch = best_genome.invocation
+    print("\n=== Best evolved system prompt ===")
+    print(render_system_prompt(best_genome.phenotype.system_prompt))
+    print(f"\nFitness: {best_fitness:.2f}")
+    print("\n=== Sample synthetic dataset summary ===")
+    print(format_synthetic_batch_summary(batch))
+
+
+def main() -> None:
+    population = run_synthetic_data_experiment(
+        iterations=DEFAULT_ITERATIONS,
+        population_size=DEFAULT_POPULATION_SIZE,
+        launch_ui=True,
+    )
+    print_best_result(population)
+
+
+if __name__ == "__main__":
+    main()
