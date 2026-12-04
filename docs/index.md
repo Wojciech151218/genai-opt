@@ -21,8 +21,9 @@ selection, iteration, concurrency and persistence.
   based mutation; iteration-limited convergence.
 - Token, duration and cost accounting on every operation, aggregated per phase.
 - A ready-made adapter for evolving the system prompt of a chat model.
-- Two example experiments: a credential-free float optimizer, and a haiku
-  prompt optimizer that calls a real LLM.
+- Three example experiments: a credential-free float optimizer, plus two LLM
+  prompt optimizers — a cultural haiku writer and a constrained synthetic
+  e-commerce dataset generator with hybrid fitness evaluation.
 
 ## Quick start
 

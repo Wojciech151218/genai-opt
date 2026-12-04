@@ -51,9 +51,10 @@ So with `population_size=8` and `mutation_rate=0.35`, a single iteration is on t
 order of 40 model calls. The controls that matter are `iterations` (a hard bound on
 total spend), `population_size` (per-iteration width) and `mutation_rate`.
 
-The haiku experiment also checks form in code before judging: a poem that is not
-5-7-5 scores zero without a model call, so the judging budget goes to poems worth
-judging.
+Both LLM-backed example experiments gate their judge calls in code before spending
+tokens: the haiku experiment rejects poems that break 5-7-5 syllable structure,
+and the synthetic data experiment rejects transaction batches with invalid size,
+duplicate IDs, or broken cross-field math before invoking the realism judge.
 
 ## Tracking spend
 
