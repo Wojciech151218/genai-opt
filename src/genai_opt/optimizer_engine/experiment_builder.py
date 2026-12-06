@@ -7,6 +7,7 @@ from typing import Generic, Self
 from genai_opt.optimizer_engine.checkpointer import Checkpointer, NullCheckpointer
 from genai_opt.optimizer_engine.engine import Engine
 from genai_opt.optimizer_engine.experiment_controller import ExperimentController, NullExperimentController
+from genai_opt.optimizer_engine.replacement_policy import generational_replacement
 from genai_opt.optimizer_engine.reproduction_policy.reproduction_policy import (
     ReproductionPolicy,
 )
@@ -21,7 +22,8 @@ class ExperimentBuilder(Generic[P, Inv]):
     directly is that the initial population is described as a strategy rather
     than passed in, so nothing is created until :meth:`build` is called. That
     matters when generation zero is expensive, and it lets one builder produce
-    several independent runs.
+    several independent runs. The builder also configures the evolutionary
+    policies, including how the next generation replaces the current one.
 
     Args:
         inital_population_strategy: Called by :meth:`build` to create generation
@@ -35,6 +37,8 @@ class ExperimentBuilder(Generic[P, Inv]):
             run. Defaults to reporting nothing.
         reuse_evaluations: Skip invoking and evaluating genomes that already have
             both a stored invocation result and fitness. Defaults to ``False``.
+        replacement_policy: Chooses survivors from the current and offspring
+            populations. Defaults to generational replacement.
     """
 
     def __init__(
@@ -46,6 +50,7 @@ class ExperimentBuilder(Generic[P, Inv]):
         checkpointer: Checkpointer[P, Inv] | None = None,
         experiment_controller: ExperimentController | None = None,
         reuse_evaluations: bool = False,
+        replacement_policy: T.ReplacementPolicy | None = None,
     ):
         self.inital_population_strategy = inital_population_strategy
         self.convergence_criterion = convergence_criterion
@@ -54,6 +59,7 @@ class ExperimentBuilder(Generic[P, Inv]):
         self.checkpointer = checkpointer or NullCheckpointer()
         self.experiment_controller = experiment_controller or NullExperimentController()
         self.reuse_evaluations = reuse_evaluations
+        self.replacement_policy = replacement_policy if replacement_policy is not None else generational_replacement()
         self._launch_ui = False
 
     def start_dashboard(self) -> Self:
@@ -78,6 +84,7 @@ class ExperimentBuilder(Generic[P, Inv]):
             self.checkpointer,
             self.experiment_controller,
             self.reuse_evaluations,
+            self.replacement_policy,
         )
         if self._launch_ui:
             engine.start_dashboard()

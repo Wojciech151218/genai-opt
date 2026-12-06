@@ -2,8 +2,8 @@
 
 Build an experiment with :class:`ExperimentBuilder`, which wires an initial
 population strategy, a convergence criterion, a mutation policy and a
-reproduction policy into an :class:`Engine`, optionally alongside a
-:class:`Checkpointer` and an :class:`ExperimentController`.
+reproduction policy into an :class:`Engine`, optionally alongside a replacement
+policy, :class:`Checkpointer` and :class:`ExperimentController`.
 """
 
 from genai_opt.optimizer_engine.checkpointer import (
@@ -38,6 +38,12 @@ from genai_opt.optimizer_engine.metrics_collector.terminal_logger import (
 from genai_opt.optimizer_engine.mutation_policy import random_mutation
 from genai_opt.optimizer_engine.operation import LLMMetadata, Operation
 from genai_opt.optimizer_engine.population import Population
+from genai_opt.optimizer_engine.replacement_policy import (
+    ReplacementPolicy,
+    elitist_replacement,
+    generational_replacement,
+    truncation_replacement,
+)
 from genai_opt.optimizer_engine.reproduction_policy import (
     ReproductionPolicy,
     generational_reproduction,
@@ -60,6 +66,7 @@ __all__ = [
     "NullExperimentController",
     "Operation",
     "Population",
+    "ReplacementPolicy",
     "ReproductionPolicy",
     "SqliteCheckpointer",
     "TerminalController",
@@ -68,8 +75,11 @@ __all__ = [
     "create_key_reader",
     "cycle_seeds_initial_population",
     "cycle_seeds_initial_population_strategy",
+    "elitist_replacement",
+    "generational_replacement",
     "generational_reproduction",
     "iteration_limited_convergence",
     "random_mutation",
     "tournament_selection",
+    "truncation_replacement",
 ]
