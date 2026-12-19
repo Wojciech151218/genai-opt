@@ -39,6 +39,7 @@ The header includes an instant style switcher (`data-style`) and a Dark/Light th
   - **Phase Duration**: Stacked bar breakdown of phase execution times per iteration, highlighting the slowest phase.
   - **Population Distribution**: Per-genome fitness bars for the selected checkpoint with `Parents` / `Offspring` toggles and step `Mean` reference line.
   - **Efficiency Curve**: `Peak So Far` and `Step Best` fitness plotted against cumulative tokens spent (`Peak Fitness / 1k Tok`).
+- **One-Click ZIP Export (`Export ZIP`)**: Downloads `<experiment_id>.zip` directly in the browser containing standalone theme-resolved `.svg` files (`svg/`) and raw `.csv` datasets (`csv/`) for all five analytics charts.
 
 ## Running the Dashboard
 

@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Token Usage`, `Phase Duration`, `Population Distribution`, and
   `Efficiency Curve`) synchronized with the checkpoint timeline across both
   dashboard styles and themes.
+- **Analytics ZIP export.** Added an `Export ZIP` action in `Database Explorer`
+  that downloads `<experiment_id>.zip` with standalone `.svg` files (`svg/`) and
+  `.csv` datasets (`csv/`) for all five analytics charts directly in the browser.
 
 ### Changed
 
