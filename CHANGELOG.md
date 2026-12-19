@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result and fitness. The default remains `False`.
 - Configurable replacement policies: generational replacement (the default),
   elitist replacement, and μ+λ truncation replacement.
+- **Database Explorer analytics charts.** Added an `Inspector` / `Analytics` mode
+  toggle and five interactive, dependency-free SVG charts (`Fitness Convergence`,
+  `Token Usage`, `Phase Duration`, `Population Distribution`, and
+  `Efficiency Curve`) synchronized with the checkpoint timeline across both
+  dashboard styles and themes.
 
 ### Changed
 
