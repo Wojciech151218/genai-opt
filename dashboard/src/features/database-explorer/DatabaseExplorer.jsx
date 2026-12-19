@@ -1,11 +1,12 @@
 import { AlertCircle } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import CheckpointsTimeline from "@/features/database-explorer/CheckpointsTimeline";
 import ExplorerToolbar from "@/features/database-explorer/ExplorerToolbar";
 import PhaseOperationsPanel from "@/features/database-explorer/PhaseOperationsPanel";
 import SavedPopulationPanel from "@/features/database-explorer/SavedPopulationPanel";
 import { useDatabaseExplorer } from "@/features/database-explorer/useDatabaseExplorer";
 import AnalyticsPanel from "@/features/database-explorer/charts/AnalyticsPanel";
+import { downloadAnalyticsZip } from "@/utils/chartExport";
 
 /**
  * Historical SQLite checkpoint explorer view composed of toolbar, error banner, and 3-column grid.
@@ -36,6 +37,17 @@ function DatabaseExplorer() {
   } = useDatabaseExplorer();
 
   const [viewMode, setViewMode] = useState("inspector");
+  const canExport = Boolean(selectedExp) && checkpoints.length > 0;
+
+  const handleExportZip = useCallback(() => {
+    if (!canExport) return;
+    downloadAnalyticsZip({
+      experimentId: selectedExp,
+      checkpoints,
+      checkpointDetail,
+      selectedCheckpointId,
+    });
+  }, [canExport, checkpointDetail, checkpoints, selectedCheckpointId, selectedExp]);
 
   return (
     <div className="explorer-wrapper">
@@ -48,12 +60,14 @@ function DatabaseExplorer() {
         selectedExp={selectedExp}
         summary={currentExpSummary}
         loading={loading}
+        canExport={canExport}
         viewMode={viewMode}
         onSelectDbOption={handleDbSelectChange}
         onCustomDbPathChange={setCustomDbPath}
         onShowDbList={showDatabaseList}
         onSelectExp={setSelectedExp}
         onRefresh={handleRefresh}
+        onExportZip={handleExportZip}
         onSelectViewMode={setViewMode}
       />
 
