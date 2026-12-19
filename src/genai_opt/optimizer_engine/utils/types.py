@@ -36,3 +36,4 @@ class Types:
         tuple[Pop[P, Inv], list[Op[Any]]] | Awaitable[tuple[Pop[P, Inv], list[Op[Any]]]],
     ]
     ReproductionStrategy: TypeAlias = Callable[[ParentSelection], ReproduceFn]
+    ReplacementPolicy: TypeAlias = Callable[[Pop[P, Inv], Pop[P, Inv]], Pop[P, Inv]]

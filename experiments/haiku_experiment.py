@@ -28,6 +28,7 @@ from genai_opt.optimizer_engine import (
     ExperimentBuilder,
     FilesystemCheckpointer,
     Population,
+    ReplacementPolicy,
     ReproductionPolicy,
     SqliteCheckpointer,
     TerminalController,
@@ -255,11 +256,13 @@ def build_haiku_experiment(
     shared_task: HumanMessage | None = None,
     checkpoint_dir: str | Path | None = None,
     reuse_evaluations: bool = False,
+    replacement_policy: ReplacementPolicy | None = None,
 ) -> ExperimentBuilder[SimpleSystemPromptPhenotype, HaikuOutput]:
     """Assemble the experiment without running it.
 
     Prefer this with a stub or recorded chat model: it takes the model as an
-    argument and performs no I/O itself.
+    argument and performs no I/O itself. Pass ``elitist_replacement(1)`` as
+    ``replacement_policy`` to retain the best parent in every generation.
     """
     task_message = shared_task or build_haiku_task_message()
     return ExperimentBuilder(
@@ -282,6 +285,7 @@ def build_haiku_experiment(
         else None,
         experiment_controller=TerminalController(),
         reuse_evaluations=reuse_evaluations,
+        replacement_policy=replacement_policy,
     )
 
 
@@ -299,6 +303,7 @@ def run_haiku_experiment(
     websocket_port: int = 8765,
     launch_ui: bool = False,
     reuse_evaluations: bool = False,
+    replacement_policy: ReplacementPolicy | None = None,
 ) -> Population[SimpleSystemPromptPhenotype, HaikuOutput]:
     chat_model = llm or init_chat_model(
         model,
@@ -332,6 +337,7 @@ def run_haiku_experiment(
         ),
         experiment_controller=WebSocketExperimentController(host=websocket_host, port=websocket_port),
         reuse_evaluations=reuse_evaluations,
+        replacement_policy=replacement_policy,
     )
     if launch_ui:
         builder.start_dashboard()

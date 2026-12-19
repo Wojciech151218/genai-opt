@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional `reuse_evaluations=True` for `Engine` and `ExperimentBuilder` to skip
   invoking and evaluating genomes that already have both a stored invocation
   result and fitness. The default remains `False`.
+- Configurable replacement policies: generational replacement (the default),
+  elitist replacement, and μ+λ truncation replacement.
 
 ## [0.3.1] - 2026-10-25
 

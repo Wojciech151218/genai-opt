@@ -10,6 +10,7 @@ from genai_opt.optimizer_engine.experiment_builder import ExperimentBuilder
 from genai_opt.optimizer_engine.experiment_controller.websocket_controller import WebSocketExperimentController
 from genai_opt.optimizer_engine.mutation_policy import random_mutation
 from genai_opt.optimizer_engine.population import Population
+from genai_opt.optimizer_engine.replacement_policy import elitist_replacement
 from genai_opt.optimizer_engine.reproduction_policy import ReproductionPolicy, generational_reproduction
 from genai_opt.optimizer_engine.reproduction_policy.parent_selection import tournament_selection
 
@@ -20,6 +21,8 @@ def test_experiment_builder_builds_engine():
     assert isinstance(engine, Engine), f"Expected Engine, got {type(engine).__name__}"
     assert isinstance(engine.experiment_controller, WebSocketExperimentController)
     assert engine.reuse_evaluations is False
+    offspring = Population()
+    assert engine.replacement_policy(Population(), offspring) is offspring
 
 
 def test_experiment_builder_passes_reuse_evaluations_to_engine():
@@ -31,6 +34,19 @@ def test_experiment_builder_passes_reuse_evaluations_to_engine():
         reuse_evaluations=True,
     )
     assert builder.build().reuse_evaluations is True
+
+
+def test_experiment_builder_passes_replacement_policy_to_engine():
+    policy = elitist_replacement(1)
+    builder = ExperimentBuilder(
+        inital_population_strategy=lambda: Population([FloatGenome(1.0)]),
+        convergence_criterion=iteration_limited_convergence(1),
+        mutation_policy=random_mutation(0.0),
+        reproduction_policy=ReproductionPolicy(generational_reproduction(1), tournament_selection),
+        replacement_policy=policy,
+    )
+
+    assert builder.build().replacement_policy is policy
 
 
 def test_simple_experiment_uses_sqlite_checkpointer(tmp_path: Path):
