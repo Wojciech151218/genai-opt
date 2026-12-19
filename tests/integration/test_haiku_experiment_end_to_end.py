@@ -24,6 +24,7 @@ from fakes import MALFORMED_HAIKU, FakeChatModel
 from genai_opt.adapters.simple_system_prompt_genome.types import SimpleSystemPromptPhenotype
 from genai_opt.optimizer_engine.checkpointer import FilesystemCheckpointer
 from genai_opt.optimizer_engine.engine_state import IterationPhase
+from genai_opt.optimizer_engine.replacement_policy import elitist_replacement
 
 
 def test_full_run_evaluates_every_genome_and_records_usage() -> None:
@@ -45,6 +46,28 @@ def test_full_run_evaluates_every_genome_and_records_usage() -> None:
         assert genome.invocation is not None
 
     assert set(llm.requested_schemas) == {"HaikuOutput", "HaikuEvaluation", "SystemPromptMutation"}
+
+
+def test_haiku_experiment_accepts_elitist_replacement_policy() -> None:
+    llm = FakeChatModel()
+    policy = elitist_replacement(1)
+    engine = build_haiku_experiment(
+        llm,
+        iterations=2,
+        population_size=3,
+        mutation_rate=1.0,
+        shared_task=build_haiku_task_message("hanami"),
+        reuse_evaluations=True,
+        replacement_policy=policy,
+    ).build()
+
+    assert engine.replacement_policy is policy
+    assert engine.reuse_evaluations is True
+
+    population = engine.run()
+
+    assert population.get_genome_count() == 3
+    assert all(genome.evaluation > 0 for genome in population.population)
 
 
 def test_every_phase_reports_its_operations() -> None:
