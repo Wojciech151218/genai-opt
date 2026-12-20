@@ -151,6 +151,37 @@ function extractStandaloneSvg(renderedMarkup, title, palette) {
 }
 
 /**
+ * Emits a standalone placeholder SVG when a chart has no plottable data yet.
+ * @param {string} title
+ * @param {string} message
+ * @param {Record<string, string>} palette
+ * @returns {string}
+ */
+function buildPlaceholderSvg(title, message, palette) {
+  const width = 812;
+  const height = 372;
+  const bgColor = palette['--bg-dark'] || '#0f172a';
+  const borderColor = palette['--glass-border'] || 'rgba(148, 163, 184, 0.25)';
+  const titleColor = palette['--text-primary'] || '#f8fafc';
+  const mutedColor = palette['--text-secondary'] || '#94a3b8';
+
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?>\n` +
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
+    `viewBox="0 0 ${width} ${height}" ` +
+    `font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif">` +
+    `<rect x="0" y="0" width="${width}" height="${height}" rx="12" fill="${bgColor}" />` +
+    `<text x="20" y="26" fill="${titleColor}" font-size="14" font-weight="600">` +
+    `${escapeXml(title)}</text>` +
+    `<rect x="20" y="44" width="${width - 40}" height="${height - 64}" rx="8" ` +
+    `fill="none" stroke="${borderColor}" stroke-dasharray="6 4" />` +
+    `<text x="${width / 2}" y="${height / 2 + 12}" text-anchor="middle" ` +
+    `fill="${mutedColor}" font-size="13">${escapeXml(message)}</text>` +
+    `</svg>\n`
+  );
+}
+
+/**
  * Builds CSV files for all five Database Explorer analytics charts.
  * @param {Array<Record<string, any>>} checkpoints
  * @param {Record<string, any> | null} checkpointDetail
@@ -327,6 +358,7 @@ export function buildAnalyticsSvgEntries({
     {
       name: 'svg/fitness_convergence.svg',
       title: `Fitness Convergence${suffix}`,
+      emptyMessage: 'No fitness data recorded yet.',
       element: createElement(FitnessConvergenceChart, {
         checkpoints,
         selectedCheckpointId,
@@ -336,6 +368,7 @@ export function buildAnalyticsSvgEntries({
     {
       name: 'svg/token_usage.svg',
       title: `Token Usage & Cumulative Budget${suffix}`,
+      emptyMessage: 'No token usage data recorded yet.',
       element: createElement(TokenUsageChart, {
         checkpoints,
         selectedCheckpointId,
@@ -345,6 +378,7 @@ export function buildAnalyticsSvgEntries({
     {
       name: 'svg/phase_duration.svg',
       title: `Phase Duration Breakdown${suffix}`,
+      emptyMessage: 'No phase duration data recorded yet.',
       element: createElement(PhaseDurationChart, {
         checkpoints,
         selectedCheckpointId,
@@ -354,6 +388,7 @@ export function buildAnalyticsSvgEntries({
     {
       name: 'svg/population_distribution.svg',
       title: popTitle,
+      emptyMessage: 'No genome population recorded in the selected checkpoint.',
       element: createElement(PopulationDistributionChart, {
         checkpointDetail,
       }),
@@ -361,6 +396,7 @@ export function buildAnalyticsSvgEntries({
     {
       name: 'svg/efficiency_curve.svg',
       title: `Cost Efficiency (Fitness vs. Tokens)${suffix}`,
+      emptyMessage: 'No fitness and token data recorded yet.',
       element: createElement(EfficiencyCurveChart, {
         checkpoints,
         selectedCheckpointId,
@@ -369,15 +405,13 @@ export function buildAnalyticsSvgEntries({
     },
   ];
 
-  const entries = [];
-  for (const spec of chartSpecs) {
+  return chartSpecs.map((spec) => {
     const html = renderToStaticMarkup(spec.element);
-    const svgContent = extractStandaloneSvg(html, spec.title, palette);
-    if (svgContent) {
-      entries.push({ name: spec.name, content: svgContent });
-    }
-  }
-  return entries;
+    const svgContent =
+      extractStandaloneSvg(html, spec.title, palette) ||
+      buildPlaceholderSvg(spec.title, spec.emptyMessage, palette);
+    return { name: spec.name, content: svgContent };
+  });
 }
 
 /**
