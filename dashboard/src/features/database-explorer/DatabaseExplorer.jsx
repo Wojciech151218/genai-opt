@@ -37,7 +37,13 @@ function DatabaseExplorer() {
   } = useDatabaseExplorer();
 
   const [viewMode, setViewMode] = useState("inspector");
-  const canExport = Boolean(selectedExp) && checkpoints.length > 0;
+  const canExport =
+    Boolean(selectedExp) &&
+    !loading &&
+    checkpoints.length > 0 &&
+    checkpoints.every((cp) => cp.experiment_id === selectedExp) &&
+    checkpointDetail?.experiment_id === selectedExp &&
+    checkpointDetail?.id === selectedCheckpointId;
 
   const handleExportZip = useCallback(() => {
     if (!canExport) return;
