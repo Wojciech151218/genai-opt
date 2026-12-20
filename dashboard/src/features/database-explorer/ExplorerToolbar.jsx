@@ -1,4 +1,4 @@
-import { Database, Layers, RefreshCw } from "lucide-react";
+import { Database, Download, Layers, RefreshCw } from "lucide-react";
 import { CUSTOM_DB_OPTION } from "@/constants/config";
 import SummaryPills from "@/features/database-explorer/SummaryPills";
 import { formatBytes, formatFitness } from "@/utils/formatters";
@@ -27,12 +27,14 @@ function formatExperimentOption(exp) {
  *   selectedExp: string,
  *   summary: Record<string, any> | null,
  *   loading: boolean,
+ *   canExport: boolean,
  *   viewMode: 'inspector' | 'analytics',
  *   onSelectDbOption: (value: string) => void,
  *   onCustomDbPathChange: (value: string) => void,
  *   onShowDbList: () => void,
  *   onSelectExp: (experimentId: string) => void,
- *   onRefresh: () => void
+ *   onRefresh: () => void,
+ *   onExportZip: () => void,
  *   onSelectViewMode: (mode: 'inspector' | 'analytics') => void
  * }} props
  */
@@ -45,12 +47,14 @@ function ExplorerToolbar({
   selectedExp,
   summary,
   loading,
+  canExport,
   viewMode,
   onSelectDbOption,
   onCustomDbPathChange,
   onShowDbList,
   onSelectExp,
   onRefresh,
+  onExportZip,
   onSelectViewMode,
 }) {
   const hasDatabases = databases.length > 0;
@@ -132,6 +136,17 @@ function ExplorerToolbar({
         title="Reload database history"
       >
         <RefreshCw size={15} className={refreshIconClassName} /> Refresh
+      </button>
+
+      <button
+        type="button"
+        className="btn btn-compact"
+        onClick={onExportZip}
+        disabled={!canExport}
+        style={!canExport ? { opacity: 0.5, cursor: "not-allowed" } : undefined}
+        title="Download ZIP archive with all chart SVGs and CSV datasets"
+      >
+        <Download size={15} /> Export ZIP
       </button>
 
       <div className="pop-toggle">
