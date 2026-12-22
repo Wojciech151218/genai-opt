@@ -31,8 +31,15 @@ The header includes an instant style switcher (`data-style`) and a Dark/Light th
 
 - **Database & Experiment Discovery**: Automatically lists `.db` files in `.checkpoints/` (or accepts a custom SQLite file path) and summarizes stored experiments (`Peak Fitness`, `Total Tokens`, checkpoint count).
 - **Checkpoints Timeline**: Chronological phase-by-phase history with fitness highlights and timestamps.
-- **Saved Population & Offspring Inspection**: Displays step-level metrics (`Best / Mean / Worst Fitness`, `Step Tokens`, `Duration`) and lets you switch between `Parents` and `Offspring` snapshots.
-- **Phase Operations**: Lists recorded LLM operations with model names and `tokens_in` / `tokens_out` breakdowns.
+- **Saved Population & Offspring Inspection (`Inspector` mode)**: Displays step-level metrics (`Best / Mean / Worst Fitness`, `Step Tokens`, `Duration`) and lets you switch between `Parents` and `Offspring` snapshots.
+- **Phase Operations (`Inspector` mode)**: Lists recorded LLM operations with model names and `tokens_in` / `tokens_out` breakdowns.
+- **Interactive SVG Charts (`Analytics` mode)**: Switch from `Inspector` to `Analytics` in the explorer toolbar to inspect experiment-wide trends across five dependency-free SVG charts synchronized with `Checkpoints Timeline`:
+  - **Fitness Convergence**: Smooth `Best` and `Mean` fitness curves across steps with series toggles and leader gap (`Best - Mean`).
+  - **Token Usage**: Dual-axis per-step token bars paired with a cumulative token budget curve and budget share.
+  - **Phase Duration**: Stacked bar breakdown of phase execution times per iteration, highlighting the slowest phase.
+  - **Population Distribution**: Per-genome fitness bars for the selected checkpoint with `Parents` / `Offspring` toggles and step `Mean` reference line.
+  - **Efficiency Curve**: `Peak So Far` and `Step Best` fitness plotted against cumulative tokens spent (`Peak Fitness / 1k Tok`).
+- **One-Click ZIP Export (`Export ZIP`)**: Downloads `<experiment_id>.zip` directly in the browser containing standalone theme-resolved `.svg` files (`svg/`) and raw `.csv` datasets (`csv/`) for all five analytics charts.
 
 ## Running the Dashboard
 

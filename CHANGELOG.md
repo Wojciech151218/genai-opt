@@ -5,15 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## Unreleased
 
 ### Added
 
+- Optional `reuse_evaluations=True` for `Engine` and `ExperimentBuilder` to skip
+  invoking and evaluating genomes that already have both a stored invocation
+  result and fitness. The default remains `False`.
+- Configurable replacement policies: generational replacement (the default),
+  elitist replacement, and μ+λ truncation replacement.
+- **Database Explorer analytics charts.** Added an `Inspector` / `Analytics` mode
+  toggle and five interactive, dependency-free SVG charts (`Fitness Convergence`,
+  `Token Usage`, `Phase Duration`, `Population Distribution`, and
+  `Efficiency Curve`) synchronized with the checkpoint timeline across both
+  dashboard styles and themes.
+- **Analytics ZIP export.** Added an `Export ZIP` action in `Database Explorer`
+  that downloads `<experiment_id>.zip` with standalone `.svg` files (`svg/`) and
+  `.csv` datasets (`csv/`) for all five analytics charts directly in the browser.
 - **Synthetic data generation experiment (`experiments/synthetic_data_experiment.py`).**
   Evolves LLM system prompts for generating constrained, diverse synthetic
   e-commerce transaction batches with anomaly labels, evaluated via a hybrid
-  fitness function combining a zero-token deterministic gate and 70-point
-  constraint/diversity/distribution scorer with a 30-point structured LLM judge.
+  fitness function combining zero-token deterministic scoring/gating with a
+  structured LLM realism judge.
+
+### Changed
+
+- **Web dashboard frontend architecture.** Modularized the React + Vite frontend
+  (`dashboard/src/`) into single-responsibility presentational components
+  (`components/layout/`, `components/common/`), feature modules
+  (`features/live-monitor/`, `features/database-explorer/`), custom hooks
+  (`useEngineSocket`, `useDatabaseExplorer`, `useTheme`, `useStyleVariant`,
+  `useToast`), centralized configuration (`constants/config.js`), formatting and
+  storage helpers (`utils/`), and an `AbortController`-backed HTTP API client
+  (`services/dashboardApi.js`) while preserving identical runtime behavior and
+  styling (`styles/index.css`, `styles/modern-developer.css`).
 
 ## [0.3.1] - 2026-10-25
 
