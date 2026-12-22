@@ -1,4 +1,5 @@
 from experiments.synthetic_data_experiment import (
+    JUDGE_MIN_DETERMINISTIC_SCORE,
     SEED_SYSTEM_PROMPTS,
     SyntheticTransaction,
     SyntheticTransactionsBatch,
@@ -13,7 +14,7 @@ from experiments.synthetic_data_experiment import (
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 
-from fakes import VALID_SYNTHETIC_BATCH
+from fakes import MEDIOCRE_SYNTHETIC_BATCH, VALID_SYNTHETIC_BATCH
 
 
 class _StubChatModel(BaseChatModel):
@@ -49,9 +50,9 @@ def _make_record(
         customer_id=customer_id or f"CUST-{index:03d}",
         merchant_name=merchant_name or f"Merchant {index}",
         category=category,
-        country=country,  # type: ignore[arg-type]
-        currency=currency,  # type: ignore[arg-type]
-        payment_method=payment_method,  # type: ignore[arg-type]
+        country=country,
+        currency=currency,
+        payment_method=payment_method,
         quantity=quantity,
         unit_price=unit_price,
         discount=discount,
@@ -62,15 +63,17 @@ def _make_record(
 
 
 def test_is_valid_transaction_checks_cross_field_constraints() -> None:
-    valid = _make_record(1)
+    valid = _make_record(1, country=" us ", currency="usd", payment_method=" CARD ")
     wrong_currency = _make_record(2, country="US", currency="EUR")
-    excessive_discount = _make_record(3, quantity=1, unit_price=100.0, discount=60.0, total_amount=40.0)
-    wrong_math = _make_record(4, quantity=2, unit_price=50.0, discount=10.0, total_amount=95.0)
-    short_suspicious_note = _make_record(5, is_suspicious=True, risk_note="Too short note")
-    blank_merchant = _make_record(6, merchant_name="   ")
+    unsupported_method = _make_record(3, payment_method="paypal")
+    excessive_discount = _make_record(4, quantity=1, unit_price=100.0, discount=60.0, total_amount=40.0)
+    wrong_math = _make_record(5, quantity=2, unit_price=50.0, discount=10.0, total_amount=95.0)
+    short_suspicious_note = _make_record(6, is_suspicious=True, risk_note="Too short note here")
+    blank_merchant = _make_record(7, merchant_name="   ")
 
     assert is_valid_transaction(valid) is True
     assert is_valid_transaction(wrong_currency) is False
+    assert is_valid_transaction(unsupported_method) is False
     assert is_valid_transaction(excessive_discount) is False
     assert is_valid_transaction(wrong_math) is False
     assert is_valid_transaction(short_suspicious_note) is False
@@ -79,52 +82,35 @@ def test_is_valid_transaction_checks_cross_field_constraints() -> None:
 
 def test_deterministic_gate_rejects_bad_size_duplicates_and_low_validity() -> None:
     assert passes_deterministic_gate(VALID_SYNTHETIC_BATCH) is True
+    assert passes_deterministic_gate(MEDIOCRE_SYNTHETIC_BATCH) is True
 
-    too_small = SyntheticTransactionsBatch(records=VALID_SYNTHETIC_BATCH.records[:5])
+    too_small = SyntheticTransactionsBatch(records=VALID_SYNTHETIC_BATCH.records[:4])
     assert passes_deterministic_gate(too_small) is False
 
     duplicate_ids = SyntheticTransactionsBatch(
-        records=[VALID_SYNTHETIC_BATCH.records[0], *VALID_SYNTHETIC_BATCH.records[:9]]
+        records=[VALID_SYNTHETIC_BATCH.records[0], *VALID_SYNTHETIC_BATCH.records[:7]]
     )
     assert passes_deterministic_gate(duplicate_ids) is False
 
     mostly_invalid = SyntheticTransactionsBatch(
-        records=[_make_record(i, total_amount=999.0) for i in range(1, 9)] + [_make_record(9), _make_record(10)]
+        records=[_make_record(i, total_amount=999.0) for i in range(1, 8)] + [_make_record(8)]
     )
     assert passes_deterministic_gate(mostly_invalid) is False
 
 
-def test_deterministic_scoring_rewards_diversity_and_target_distribution() -> None:
+def test_deterministic_scoring_separates_mediocre_from_diverse_batches() -> None:
     rich_breakdown = score_batch_deterministically(VALID_SYNTHETIC_BATCH)
-
-    cloned_batch = SyntheticTransactionsBatch(
-        records=[
-            _make_record(
-                i,
-                customer_id="CUST-SAME",
-                merchant_name="Same Store",
-                category="electronics",
-                payment_method="card",
-                quantity=1,
-                unit_price=100.0,
-                discount=0.0,
-                total_amount=100.0,
-                is_suspicious=False,
-                risk_note="Identical repeated transaction note across every single row",
-            )
-            for i in range(1, 13)
-        ]
-    )
-    cloned_breakdown = score_batch_deterministically(cloned_batch)
+    mediocre_breakdown = score_batch_deterministically(MEDIOCRE_SYNTHETIC_BATCH)
 
     assert rich_breakdown.constraint_score == 30.0
-    assert rich_breakdown.diversity_score > cloned_breakdown.diversity_score + 12.0
-    assert rich_breakdown.distribution_score > cloned_breakdown.distribution_score + 10.0
-    assert rich_breakdown.total > cloned_breakdown.total + 22.0
+    assert rich_breakdown.total > JUDGE_MIN_DETERMINISTIC_SCORE
+    assert mediocre_breakdown.total < JUDGE_MIN_DETERMINISTIC_SCORE
+    assert rich_breakdown.diversity_score > mediocre_breakdown.diversity_score + 15.0
+    assert rich_breakdown.distribution_score > mediocre_breakdown.distribution_score + 12.0
     assert score_batch_deterministically(SyntheticTransactionsBatch(records=[])).total == 0.0
 
 
-def test_create_initial_population_and_summary_formatting() -> None:
+def test_task_message_avoids_leaking_hidden_rubric_and_formats_summary() -> None:
     llm = _StubChatModel()
     task = HumanMessage(content="Generate synthetic transactions.")
     population = create_synthetic_data_initial_population(llm, population_size=4, shared_task=task)
@@ -136,9 +122,11 @@ def test_create_initial_population_and_summary_formatting() -> None:
 
     message = build_synthetic_data_task_message("seasonal flash sales")
     assert "seasonal flash sales" in message.content
+    for leaked_hint in ("round(", "US/USD", "25%", "wire_transfer"):
+        assert leaked_hint not in message.content
 
     genome = create_synthetic_data_genome(llm, SEED_SYSTEM_PROMPTS[0], task_message=task)
     assert callable(genome._evaluate_function)
 
     summary = format_synthetic_batch_summary(VALID_SYNTHETIC_BATCH)
-    assert "Records: 12 (valid: 12, suspicious: 3)" in summary
+    assert "Records: 8 (valid: 8, suspicious: 2)" in summary
