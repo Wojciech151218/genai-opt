@@ -118,6 +118,25 @@ For prompt optimization you do not need a genome subclass at all — the
 Read [LLM Credentials and Cost](llm-credentials-and-cost.md) first: those runs call
 real models and spend real money.
 
+Two LLM-backed example experiments live in `experiments/`:
+
+- `experiments/haiku_experiment.py` — evolves a system prompt for culturally
+  grounded 5-7-5 haiku.
+- `experiments/synthetic_data_experiment.py` — evolves a system prompt for
+  generating diverse, constraint-valid synthetic e-commerce transaction batches
+  scored by a hybrid evaluator (70-point deterministic constraint, diversity, and
+  distribution checks plus a 30-point LLM realism judge).
+
+```python
+from experiments.synthetic_data_experiment import run_synthetic_data_experiment
+
+population = run_synthetic_data_experiment(
+    iterations=3,
+    population_size=6,
+    launch_ui=True,
+)
+```
+
 ## Build the documentation
 
 ```bash

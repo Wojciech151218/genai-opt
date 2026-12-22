@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Analytics ZIP export.** Added an `Export ZIP` action in `Database Explorer`
   that downloads `<experiment_id>.zip` with standalone `.svg` files (`svg/`) and
   `.csv` datasets (`csv/`) for all five analytics charts directly in the browser.
+- **Synthetic data generation experiment (`experiments/synthetic_data_experiment.py`).**
+  Evolves LLM system prompts for generating constrained, diverse synthetic
+  e-commerce transaction batches with anomaly labels, evaluated via a hybrid
+  fitness function combining zero-token deterministic scoring/gating with a
+  structured LLM realism judge.
 
 ### Changed
 
