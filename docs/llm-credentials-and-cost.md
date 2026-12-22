@@ -53,8 +53,10 @@ total spend), `population_size` (per-iteration width) and `mutation_rate`.
 
 Both LLM-backed example experiments gate their judge calls in code before spending
 tokens: the haiku experiment rejects poems that break 5-7-5 syllable structure,
-and the synthetic data experiment rejects transaction batches with invalid size,
-duplicate IDs, or broken cross-field math before invoking the realism judge.
+and the synthetic data experiment skips the realism judge both when a batch fails
+structural checks and when its 70-point deterministic score falls below the judge
+threshold (`52.0`), while enabling `reuse_evaluations=True` so already-evaluated
+survivors are not re-invoked across iterations.
 
 ## Tracking spend
 
