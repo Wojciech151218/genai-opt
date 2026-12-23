@@ -110,20 +110,17 @@ class Genome(ABC, Generic[P, Inv]):
                 invocation back into an object. Without it the raw JSON value is
                 kept as-is.
         """
+        invocation = data.get("invocation")
+        if invocation is not None:
+            if invocation_schema is not None and hasattr(invocation_schema, "model_validate"):
+                from genai_opt.optimizer_engine.serialization import deserialize_value
+
+                invocation = deserialize_value(invocation_schema, invocation)
+            self._set_invocation(invocation)
+
         evaluation = data.get("evaluation")
         if evaluation is not None:
             self._set_evaluation(float(evaluation))
-
-        invocation = data.get("invocation")
-        if invocation is None:
-            return
-
-        if invocation_schema is not None and hasattr(invocation_schema, "model_validate"):
-            from genai_opt.optimizer_engine.serialization import deserialize_value
-
-            self._set_invocation(deserialize_value(invocation_schema, invocation))
-        else:
-            self._set_invocation(invocation)
 
     @property
     def invocation(self) -> Inv:
@@ -152,11 +149,18 @@ class Genome(ABC, Generic[P, Inv]):
         """Whether this genome already has a stored fitness value."""
         return self._evaluation is not None
 
+    @property
+    def has_complete_evaluation(self) -> bool:
+        """Whether the current invocation and its fitness are both available."""
+        return self._invocation is not None and self.has_evaluation
+
     def reset_invocations(self) -> None:
         """Forget the stored invocation result."""
         self._invocation = None
 
     def _set_invocation(self, invocation: Inv) -> None:
+        # If scoring fails, the new output must never reuse the old score.
+        self.reset_evaluation()
         self._invocation = invocation
 
     def reset_evaluation(self) -> None:
@@ -220,7 +224,17 @@ class Genome(ABC, Generic[P, Inv]):
         return operation
 
     async def _mutate(self) -> Operation[Self]:
-        return await self._timed(self.mutate(), "mutation")
+        operation = await self._timed(self.mutate(), "mutation")
+        self._clear_inherited_result(operation.value)
+        return operation
 
     async def _crossover(self, other: Genome[P, Inv]) -> Operation[Self]:
-        return await self._timed(self.crossover(other), "crossover")
+        operation = await self._timed(self.crossover(other), "crossover")
+        self._clear_inherited_result(operation.value, other)
+        return operation
+
+    def _clear_inherited_result(self, child: Self, other: Genome[P, Inv] | None = None) -> None:
+        # A copied child may carry the parent's sample. Never reset a parent in place.
+        if child is not self and child is not other:
+            child.reset_invocations()
+            child.reset_evaluation()
