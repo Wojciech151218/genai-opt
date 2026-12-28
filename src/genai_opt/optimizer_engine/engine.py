@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import random
+import time
+from copy import copy
 from typing import Any, Generic, Self
+from uuid import UUID, uuid5
 
+from genai_opt.optimizer_engine.budget import BudgetExceeded, BudgetManager, ExperimentBudget, PriceBook
 from genai_opt.optimizer_engine.checkpointer import Checkpointer, NullCheckpointer
 from genai_opt.optimizer_engine.engine_state import EngineState, IterationPhase
 from genai_opt.optimizer_engine.evaluation_policy.evaluation_policy import EvaluationPolicy, _EvaluationConfig
 from genai_opt.optimizer_engine.experiment_controller import ExperimentController, NullExperimentController
+from genai_opt.optimizer_engine.history import EvaluationContext, RunProgress, _random_source
 from genai_opt.optimizer_engine.iteration_metadata import IterationMetadata
 from genai_opt.optimizer_engine.operation import Operation
 from genai_opt.optimizer_engine.population import Population
@@ -26,8 +32,8 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
     Each iteration is split into the five phases of
     :class:`~genai_opt.optimizer_engine.engine_state.IterationPhase`, and one
     phase is executed per call to :meth:`step`. That granularity is what makes a
-    run resumable: a checkpoint is saved after every phase, so an interrupted
-    LLM-backed experiment never has to repeat work it already paid for.
+    run resumable: a checkpoint is saved after every completed phase. Work in
+    flight during a process crash is not covered by this guarantee.
 
     Call :meth:`run` for the usual blocking loop, or drive :meth:`step`
     yourself when you want control over scheduling.
@@ -55,6 +61,9 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         evaluation_policy: Plans work in both evaluation phases. Defaults to
             ``FullEvaluation()`` or ``ReuseEvaluation()`` according to the flag.
             Only ``ReuseEvaluation`` is compatible with ``reuse_evaluations=True``.
+        evaluation_context: Versioned task, model and scoring configuration.
+        budget: Optional limits for calls dispatched through the tracked adapters.
+        prices: Versioned input and output prices in USD per million tokens.
     """
 
     def __init__(
@@ -68,9 +77,19 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         reuse_evaluations: bool = False,
         replacement_policy: T.ReplacementPolicy | None = None,
         evaluation_policy: EvaluationPolicy | None = None,
+        evaluation_context: EvaluationContext | None = None,
+        budget: ExperimentBudget | None = None,
+        prices: PriceBook | None = None,
     ):
         super().__init__(evaluation_policy, reuse_evaluations)
         self._state = EngineState(population=population)
+        self._random = random.Random()
+        self._random.setstate(random.getstate())
+        self.progress.context = evaluation_context or EvaluationContext(task_id="default")
+        self.progress.budget = budget
+        self.progress.prices = prices
+        self.budget_manager = BudgetManager(budget, prices)
+        self.budget_manager.restore(self.progress.calls, None)
 
         self.reproduction_policy = reproduction_policy
         self.convergence_criterion = convergence_criterion
@@ -79,6 +98,11 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         self.experiment_controller = experiment_controller or NullExperimentController()
         self.replacement_policy = replacement_policy if replacement_policy is not None else generational_replacement()
         self._launch_ui = False
+
+    @property
+    def progress(self) -> RunProgress:
+        """Return the active run's case, measurements and checkpoint information."""
+        return self._state.progress
 
     @property
     def population(self) -> Population[P, Inv]:
@@ -119,12 +143,26 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         for index, genome in enumerate(self.offspring_population.population):
             if self.mutation_policy(genome):
                 operation = await genome._mutate()
+                if operation.value is not genome:
+                    self._identify_child(operation.value, index, "mutation")
                 operations.append(operation)
                 self.offspring_population.population[index] = operation.value
         return operations
 
+    def _identify_child(self, child: T.Genome, index: int, operator: str) -> None:
+        child.generation_created = self.iteration + 1
+        child.operator_name = operator
+        # Stable across resumes of this run, independent of task completion order.
+        key = f"{self.iteration}:{operator}:{index}:{child.parent_ids}"
+        child.genome_id = str(uuid5(UUID(self.progress.run_id), key))
+
     async def _reproduce(self) -> tuple[Population[P, Inv], list[Operation]]:
-        return await self.reproduction_policy.get_new_population(self.population)
+        offspring, operations = await self.reproduction_policy.get_new_population(self.population)
+        parents = {id(g) for g in self.population.population}
+        for index, child in enumerate(offspring.population):
+            if id(child) not in parents:
+                self._identify_child(child, index, "crossover")
+        return offspring, operations
 
     async def _evaluate_and_stream(
         self,
@@ -132,7 +170,12 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         phase: IterationPhase,
     ) -> list[Operation]:
         operations: list[Operation] = []
-        async for operation in population.evaluate_population_stream(evaluation_policy=self.evaluation_policy):
+        async for operation in population.evaluate_population_stream(
+            evaluation_policy=self.evaluation_policy,
+            progress=self.progress,
+            iteration=self.iteration,
+            phase=phase.value,
+        ):
             operations.append(operation)
             await self.experiment_controller.control_operation(self.iteration, phase, operation)
         return operations
@@ -170,13 +213,63 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         """
         state = self.checkpointer.load(**context)
         if state is not None:
+            expected = self.progress.context
+            saved = state.progress.context
+            if saved is not None and expected is not None:
+                expected.check(saved)
+            state.progress.context = expected
+            for field in ("budget", "prices"):
+                requested = getattr(self.progress, field)
+                if requested is not None and requested != getattr(state.progress, field):
+                    raise ValueError(f"Incompatible checkpoint {field}")
+            self.budget_manager = BudgetManager(state.progress.budget, state.progress.prices)
+            self.budget_manager.restore(state.progress.calls, state.progress.stop_reason)
+            if state.progress.random_state is not None:
+                self._random.setstate(state.progress.random_state)
+            policy_types = self._policy_types()
+            for name, identifier in state.progress.policy_types.items():
+                if policy_types.get(name) != identifier:
+                    raise ValueError(f"Incompatible checkpoint policy: {name}")
+            for name, values in state.progress.policies.items():
+                if name not in self._policy_names:
+                    raise ValueError(f"Unknown checkpoint policy: {name}")
+                policy = getattr(self, name)
+                if not hasattr(policy, "load_state_dict"):
+                    raise ValueError(f"Cannot restore {name}")
+                policy.load_state_dict(values)
+            if state.progress.stop_reason:
+                # Budget stops are terminal for this run. Keep any partial samples for audit.
+                self._state = state
+                return self
+            if saved is None or any(
+                not g.has_complete_evaluation or g.evaluation_context != expected for g in state.population.population
+            ):
+                # A legacy score cannot drive selection, even when saved just before REPLACE.
+                state.population.reset_evaluations()
+                state.progress.has_complete_population = False
+                state.phase = IterationPhase.EVALUATE_POPULATION
+                state.offspring_population = None
+            elif (
+                state.phase in (IterationPhase.MUTATE, IterationPhase.EVALUATE_OFFSPRING, IterationPhase.REPLACE)
+                and state.offspring_population is None
+            ):
+                raise ValueError("Missing offspring population for checkpoint phase")
+            elif (
+                state.phase == IterationPhase.REPLACE
+                and state.offspring_population is not None
+                and any(
+                    not g.has_complete_evaluation or g.evaluation_context != expected
+                    for g in state.offspring_population.population
+                )
+            ):
+                state.phase = IterationPhase.EVALUATE_OFFSPRING
             self._state = state
         return self
 
     def _clear_operations(self) -> None:
         self._state.iteration_operations = []
 
-    async def _collect_metadata_and_control(
+    def _collect_metadata(
         self,
         operations: list[Operation],
         population: Population[P, Inv],
@@ -189,14 +282,36 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
             operations=operations,
             phase=phase,
         )
-        await self.experiment_controller.control_iteration(iteration_metadata)
         return iteration_metadata
 
     async def _wait_if_paused(self) -> None:
         while self.experiment_controller.is_paused():
             await asyncio.sleep(0.1)
 
+    _policy_names = (
+        "evaluation_policy",
+        "reproduction_policy",
+        "mutation_policy",
+        "replacement_policy",
+        "convergence_criterion",
+    )
+
+    def _policy_types(self) -> dict[str, str]:
+        types = {}
+        for name in self._policy_names:
+            policy = getattr(self, name)
+            source = policy if hasattr(policy, "__qualname__") else type(policy)
+            types[name] = f"{source.__module__}.{source.__qualname__}"
+        return types
+
     def _save_checkpoint(self, metadata: IterationMetadata[P, Inv]) -> None:
+        self.progress.random_state = self._random.getstate()
+        self.progress.policy_types = self._policy_types()
+        self.progress.policies = {
+            name: policy.state_dict()
+            for name in self._policy_names
+            if hasattr(policy := getattr(self, name), "state_dict")
+        }
         self.checkpointer.save_checkpoint(self._state, metadata)
 
     def start_dashboard(self) -> Self:
@@ -208,7 +323,7 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         """Execute and persist one phase of the current iteration.
 
         Blocks while the experiment controller reports a paused run, advances
-        the stored phase, notifies the controller, then checkpoints. Because the
+        the stored phase, checkpoints and then notifies the controller. Because the
         stored phase is always the *next* one to execute, a checkpoint written
         here can be resumed without repeating the phase that produced it.
 
@@ -221,7 +336,62 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
                 :class:`~genai_opt.optimizer_engine.engine_state.IterationPhase`,
                 which normally means a checkpoint from an incompatible version.
         """
+        if self.progress.stop_reason:
+            raise BudgetExceeded(self.progress.stop_reason)
         await self._wait_if_paused()
+        phase = self._state.phase
+        progress = self.progress
+        split = progress.context.split if progress.context else "train"
+        first_call, first_trial = len(progress.calls), len(progress.trials)
+        previous = None
+        if phase == IterationPhase.EVALUATE_POPULATION and progress.has_complete_population:
+            previous = Population([copy(g) for g in self.population.population])
+        token = _random_source.set(self._random)
+        started = time.perf_counter()
+        try:
+            with self.budget_manager.phase_scope(phase.value, self.iteration, split):
+                metadata = await self._execute_phase()
+        except (Exception, asyncio.CancelledError) as error:
+            if previous is not None:
+                self.population = previous
+            progress.stop_reason = self.budget_manager.stop_reason
+            touched = (
+                self._state.offspring_population
+                if phase in (IterationPhase.MUTATE, IterationPhase.EVALUATE_OFFSPRING)
+                else None
+            )
+            failed = IterationMetadata.from_population(
+                self.iteration, touched or self.population, self.budget_manager.completed_operations, phase
+            )
+            failed.stop_reason = progress.stop_reason or type(error).__name__
+            self._record_phase(failed, started, first_call, first_trial)
+            self._save_checkpoint(failed)
+            if isinstance(error, BudgetExceeded):
+                await self.experiment_controller.control_iteration(failed)
+            raise
+        finally:
+            _random_source.reset(token)
+        if phase in (IterationPhase.EVALUATE_POPULATION, IterationPhase.REPLACE):
+            progress.has_complete_population = bool(self.population.population) and all(
+                g.has_complete_evaluation for g in self.population.population
+            )
+        self._record_phase(metadata, started, first_call, first_trial)
+        self._save_checkpoint(metadata)
+        await self.experiment_controller.control_iteration(metadata)
+        return metadata
+
+    def _record_phase(self, metadata: IterationMetadata, started: float, first_call: int, first_trial: int) -> None:
+        metadata.wall_clock_seconds = time.perf_counter() - started
+        metadata.provider_calls = self.progress.calls[first_call:]
+        trials = self.progress.trials[first_trial:]
+        judged = {c.operation_id for c in metadata.provider_calls if c.role == "judge"}
+        metadata.local_count = sum(t.status == "complete" and t.evaluation_id not in judged for t in trials)
+        metadata.complete_count = sum(t.status == "complete" for t in trials)
+        metadata.interrupted_count = len(trials) - metadata.complete_count
+        if metadata.phase in (IterationPhase.EVALUATE_POPULATION, IterationPhase.EVALUATE_OFFSPRING):
+            metadata.reused_count = max(0, len(metadata.phenotype_states) - len(trials))
+
+    async def _execute_phase(self) -> IterationMetadata[P, Inv]:
         phase = self._state.phase
 
         if phase is IterationPhase.EVALUATE_POPULATION:
@@ -229,31 +399,30 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
             self._clear_operations()
             operations = await self._evaluate_and_stream(self.population, phase)
             self._state.phase = IterationPhase.REPRODUCE
-            metadata = await self._collect_metadata_and_control(operations, self.population, phase)
+            metadata = self._collect_metadata(operations, self.population, phase)
         elif phase is IterationPhase.REPRODUCE:
             offspring, operations = await self._reproduce()
             await self._stream_operations(phase, operations)
             self.offspring_population = offspring
             self._state.phase = IterationPhase.MUTATE
-            metadata = await self._collect_metadata_and_control(operations, offspring, phase)
+            metadata = self._collect_metadata(operations, offspring, phase)
         elif phase is IterationPhase.MUTATE:
             operations = await self._mutate()
             await self._stream_operations(phase, operations)
             self._state.phase = IterationPhase.EVALUATE_OFFSPRING
-            metadata = await self._collect_metadata_and_control(operations, self.offspring_population, phase)
+            metadata = self._collect_metadata(operations, self.offspring_population, phase)
         elif phase is IterationPhase.EVALUATE_OFFSPRING:
             operations = await self._evaluate_and_stream(self.offspring_population, phase)
             self._state.phase = IterationPhase.REPLACE
-            metadata = await self._collect_metadata_and_control(operations, self.offspring_population, phase)
+            metadata = self._collect_metadata(operations, self.offspring_population, phase)
         elif phase is IterationPhase.REPLACE:
             self._replace()
             self.iteration += 1
             self._state.phase = IterationPhase.EVALUATE_POPULATION
-            metadata = await self._collect_metadata_and_control([], self.population, phase)
+            metadata = self._collect_metadata([], self.population, phase)
         else:
             raise RuntimeError(f"Unsupported engine phase: {phase}")
 
-        self._save_checkpoint(metadata)
         return metadata
 
     def run(self) -> Population[P, Inv]:
@@ -264,7 +433,11 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         if you already have a running loop.
 
         Returns:
-            The final population, with every genome evaluated.
+            The final population, or the last complete population on a budget stop.
+            Inspect ``progress.stop_reason`` to tell the two apart.
+
+        Raises:
+            BudgetExceeded: If no complete population exists at the budget stop.
         """
         return asyncio.run(self._run_async())
 
@@ -280,7 +453,12 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
             while self._state.phase is not IterationPhase.EVALUATE_POPULATION or not self.convergence_criterion(
                 self.population, self.iteration
             ):
-                await self.step()
+                try:
+                    await self.step()
+                except BudgetExceeded:
+                    if not self.progress.stop_reason or not self.progress.has_complete_population:
+                        raise
+                    break
             return self.population
         finally:
             await self.experiment_controller.teardown()

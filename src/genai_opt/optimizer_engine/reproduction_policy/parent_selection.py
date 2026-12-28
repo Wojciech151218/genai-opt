@@ -7,8 +7,7 @@ evaluation phase.
 
 from __future__ import annotations
 
-from random import choices
-
+from genai_opt.optimizer_engine.history import experiment_random
 from genai_opt.optimizer_engine.utils.types import Types as T
 
 
@@ -32,7 +31,7 @@ def roulette_wheel_selection(population: T.Population) -> T.ParentPair:
     selection_probabilities = [genome.evaluation / total_fitness for genome in population.population]
     parents = []
     for _ in range(2):
-        parent = choices(population.population, weights=selection_probabilities, k=1)[0]
+        parent = experiment_random().choices(population.population, weights=selection_probabilities, k=1)[0]
         parents.append(parent)
     return parents[0], parents[1]
 
@@ -54,7 +53,7 @@ def tournament_selection(population: T.Population) -> T.ParentPair:
     """
     parents = []
     for _ in range(2):
-        tournament = choices(population.population, k=2)
+        tournament = experiment_random().choices(population.population, k=2)
         parent = max(tournament, key=lambda genome: genome.evaluation)
         parents.append(parent)
     return parents[0], parents[1]

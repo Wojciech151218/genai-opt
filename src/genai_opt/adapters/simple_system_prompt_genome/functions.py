@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import random
 from collections.abc import Awaitable, Callable
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -23,6 +22,8 @@ from genai_opt.adapters.simple_system_prompt_genome.types import (
     SimpleSystemPromptPhenotype,
     SystemPromptMutation,
 )
+from genai_opt.optimizer_engine.budget import BudgetExceeded, tracked_ainvoke, tracked_invoke
+from genai_opt.optimizer_engine.history import experiment_random
 
 
 def llm_mutate_function(
@@ -34,7 +35,7 @@ def llm_mutate_function(
         raise ValueError("llm_with_probabilities must sum to 1")
 
     def mutate(phenotype: SimpleSystemPromptPhenotype) -> SimpleSystemPromptPhenotype:
-        llm = random.choices(
+        llm = experiment_random().choices(
             list(llm_with_probabilities.keys()),
             weights=list(llm_with_probabilities.values()),
         )[0]
@@ -53,7 +54,9 @@ def mutate_prompt_function(
     def mutate(phenotype: SimpleSystemPromptPhenotype) -> AdapterResult[SimpleSystemPromptPhenotype]:
         prompt = ChatPromptTemplate.from_messages([SystemMessagePromptTemplate.from_template(prompt_message_str)])
         structured_llm = llm.with_structured_output(SystemPromptMutation, include_raw=True)
-        result = (prompt | structured_llm).invoke({"system_prompt": render_system_prompt(phenotype.system_prompt)})
+        result = tracked_invoke(
+            llm, prompt | structured_llm, {"system_prompt": render_system_prompt(phenotype.system_prompt)}
+        )
         mutation = extract_parsed(result)
         return AdapterResult(
             SimpleSystemPromptPhenotype(
@@ -79,11 +82,13 @@ def crossover_prompt_function(
     ) -> AdapterResult[SimpleSystemPromptPhenotype]:
         prompt = ensure_prompt_template(prompt_message_str)
         structured_llm = llm.with_structured_output(SystemPromptMutation, include_raw=True)
-        result = (prompt | structured_llm).invoke(
+        result = tracked_invoke(
+            llm,
+            prompt | structured_llm,
             {
                 "prompt_a": render_system_prompt(self_phenotype.system_prompt),
                 "prompt_b": render_system_prompt(other_phenotype.system_prompt),
-            }
+            },
         )
         mutation = extract_parsed(result)
         return AdapterResult(
@@ -106,7 +111,7 @@ def evaluate_prompt_function(
         prompt = ensure_prompt_template(prompt_message_str)
         structured_llm = llm.with_structured_output(evaluation_schema, include_raw=True)
         chain = prompt | structured_llm
-        result = await chain.ainvoke({"output": format_invocation_for_evaluation(invocation)})
+        result = await tracked_ainvoke(llm, chain, {"output": format_invocation_for_evaluation(invocation)})
         return AdapterResult(extract_score(extract_parsed(result)), raw=result)
 
     return evaluate
@@ -120,7 +125,7 @@ def invoke_task_message_function(
         prompt = build_invoke_chat_prompt(phenotype.system_prompt)
         structured_llm = phenotype.llm.with_structured_output(invocation_schema, include_raw=True)
         chain = prompt | structured_llm
-        result = await chain.ainvoke({"task_messages": [task_message]})
+        result = await tracked_ainvoke(phenotype.llm, chain, {"task_messages": [task_message]})
         return AdapterResult(extract_parsed(result), raw=result)
 
     return invoke
@@ -146,6 +151,8 @@ def mixed_mutate_function(
         for mutate_function in mutate_functions:
             try:
                 return mutate_function(phenotype)
+            except BudgetExceeded:
+                raise
             except Exception:
                 continue
         raise ValueError("No mutate function succeeded")

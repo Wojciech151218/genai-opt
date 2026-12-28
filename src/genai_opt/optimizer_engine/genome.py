@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import time
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar, Generic, Self
+from uuid import uuid4
 
+from genai_opt.optimizer_engine.budget.manager import finish_operation, operation_scope
+from genai_opt.optimizer_engine.history import EvaluationContext, _active_trial
 from genai_opt.optimizer_engine.operation import Operation, OperationKind
 from genai_opt.optimizer_engine.serialization import serialize_value, type_path
 from genai_opt.optimizer_engine.utils.typevars import Inv, P
@@ -42,6 +46,12 @@ class Genome(ABC, Generic[P, Inv]):
 
     def __init__(self, phenotype: P):
         self.phenotype = phenotype
+        self.genome_id = str(uuid4())
+        self.parent_ids: list[str] = []
+        self.operator_name = "seed"
+        self.generation_created = 0
+        self._evaluated_variant: str | None = None
+        self.evaluation_context: EvaluationContext | None = None
         self._evaluation: float | None = None
         self._invocation: Inv | None = None
 
@@ -54,10 +64,24 @@ class Genome(ABC, Generic[P, Inv]):
         """
         return {
             "genome_type": type_path(self.__class__),
-            "phenotype": serialize_value(self.phenotype),
+            "phenotype": self.snapshot_phenotype(),
+            "genome_id": self.genome_id,
+            "parent_ids": self.parent_ids,
+            "operator_name": self.operator_name,
+            "generation_created": self.generation_created,
+            "evaluated_variant": self._evaluated_variant,
+            "evaluation_context": serialize_value(self.evaluation_context),
             "evaluation": self._evaluation,
             "invocation": serialize_value(self._invocation),
         }
+
+    def snapshot_phenotype(self) -> Any:
+        """Return the public candidate representation, excluding runtime clients."""
+        return serialize_value(self.phenotype)
+
+    def variant(self) -> str:
+        """Identify changes to a candidate even if it was edited in place."""
+        return json.dumps(self.snapshot_phenotype(), sort_keys=True, ensure_ascii=False, default=str)
 
     @classmethod
     def from_json(cls, data: dict[str, Any], **context: Any) -> Self:
@@ -110,6 +134,12 @@ class Genome(ABC, Generic[P, Inv]):
                 invocation back into an object. Without it the raw JSON value is
                 kept as-is.
         """
+        self.genome_id = data.get("genome_id", self.genome_id)
+        if data.get("evaluation_context") is not None:
+            self.evaluation_context = EvaluationContext.model_validate(data["evaluation_context"])
+        self.parent_ids = data.get("parent_ids", [])
+        self.operator_name = data.get("operator_name", "seed")
+        self.generation_created = data.get("generation_created", 0)
         invocation = data.get("invocation")
         if invocation is not None:
             if invocation_schema is not None and hasattr(invocation_schema, "model_validate"):
@@ -121,6 +151,7 @@ class Genome(ABC, Generic[P, Inv]):
         evaluation = data.get("evaluation")
         if evaluation is not None:
             self._set_evaluation(float(evaluation))
+            self._evaluated_variant = data.get("evaluated_variant")
 
     @property
     def invocation(self) -> Inv:
@@ -152,7 +183,7 @@ class Genome(ABC, Generic[P, Inv]):
     @property
     def has_complete_evaluation(self) -> bool:
         """Whether the current invocation and its fitness are both available."""
-        return self._invocation is not None and self.has_evaluation
+        return self._invocation is not None and self.has_evaluation and self._evaluated_variant == self.variant()
 
     def reset_invocations(self) -> None:
         """Forget the stored invocation result."""
@@ -166,9 +197,11 @@ class Genome(ABC, Generic[P, Inv]):
     def reset_evaluation(self) -> None:
         """Forget the stored fitness."""
         self._evaluation = None
+        self._evaluated_variant = None
 
     def _set_evaluation(self, value: float) -> None:
         self._evaluation = value
+        self._evaluated_variant = self.variant()
 
     @abstractmethod
     async def invoke(self) -> Operation[Inv]:
@@ -203,14 +236,20 @@ class Genome(ABC, Generic[P, Inv]):
         """
         raise NotImplementedError("Genome.crossover() is not implemented")
 
-    @staticmethod
-    async def _timed(operation_coroutine, kind: OperationKind) -> Operation:
+    async def _timed(self, operation_coroutine, kind: OperationKind) -> Operation:
         start = time.perf_counter()
-        operation = await operation_coroutine
+        with operation_scope(self.genome_id, kind) as scope:
+            trial = _active_trial.get()
+            if trial and kind == "invoke":
+                trial.invocation_id = scope.operation_id
+            elif trial and kind == "evaluate":
+                trial.evaluation_id = scope.operation_id
+            operation = await operation_coroutine
         duration = time.perf_counter() - start
         operation.set_kind(kind)
         if operation.duration_seconds == 0.0:
             operation.set_duration(duration)
+        finish_operation(scope, operation)
         return operation
 
     async def _invoke(self) -> Operation[Inv]:
@@ -236,5 +275,8 @@ class Genome(ABC, Generic[P, Inv]):
     def _clear_inherited_result(self, child: Self, other: Genome[P, Inv] | None = None) -> None:
         # A copied child may carry the parent's sample. Never reset a parent in place.
         if child is not self and child is not other:
+            child.genome_id = str(uuid4())
+            child.parent_ids = [self.genome_id] if other is None else [self.genome_id, other.genome_id]
+            child.operator_name = "mutation" if other is None else "crossover"
             child.reset_invocations()
             child.reset_evaluation()

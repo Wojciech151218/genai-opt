@@ -166,7 +166,7 @@ class DashboardAPIServer:
                             db_param, outer.checkpoints_dir, project_root=outer.project_root
                         )
                         reader = SqliteCheckpointer(db_path=db_file, experiment_id=experiment_id)
-                        checkpoints = [rec.model_dump() for rec in reader.list_checkpoints(experiment_id)]
+                        checkpoints = [rec.model_dump(mode="json") for rec in reader.list_checkpoints(experiment_id)]
                         self._send_json(
                             {
                                 "db": db_param,
@@ -191,7 +191,7 @@ class DashboardAPIServer:
                                 status=HTTPStatus.NOT_FOUND,
                             )
                             return
-                        self._send_json(detail.model_dump(by_alias=True))
+                        self._send_json(detail.model_dump(mode="json", by_alias=True))
                         return
 
                     self._send_json({"error": f"Unknown endpoint: {route}"}, status=HTTPStatus.NOT_FOUND)

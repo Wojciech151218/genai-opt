@@ -17,10 +17,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `EvaluationPolicy`, `FullEvaluation` and `ReuseEvaluation` for scheduling
   both evaluation phases through `Engine`, `ExperimentBuilder` or `Population`.
 
+- Stable `genome_id`, `parent_ids`, operator and generation for every candidate,
+  exposed through checkpoints, SQLite history and the WebSocket stream.
+- `EvaluationContext` and `RunProgress`: a versioned checkpoint state (random
+  generator, policy state, per-sample `Trial` history) that refuses to resume
+  under a different task, model, judge or rubric. Legacy checkpoints stay readable
+  and are re-scored before use.
+- `ProviderCall`, `PriceBook` and `UsageSummary`: every provider attempt is
+  recorded by role with tokens, USD cost and completeness flags; phase reports add
+  `wall_clock_seconds` next to the summed operation time.
+- `ExperimentBudget` and `BudgetManager`: call, token, cost and concurrency limits
+  enforced by reserving before dispatch (`tracked_ainvoke` / `tracked_invoke`),
+  with per-split allocations. A budget stop keeps the last complete generation.
+
 ### Fixed
 
 - Reuse now requires a stored invocation and its fitness. Resampling invalidates
   the old score, and copied offspring no longer inherit a parent's result.
+- The haiku runner reuses the checkpointed theme instead of drawing a new one when
+  a run is resumed. SQLite connections are closed after every query.
 
 ### Changed
 

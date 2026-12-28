@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from random import uniform
 from typing import Any, Self
 
 from genai_opt.optimizer_engine.genome import Genome
+from genai_opt.optimizer_engine.history import experiment_random
 from genai_opt.optimizer_engine.operation import Operation
 
 
@@ -79,7 +79,7 @@ class FloatGenome(Genome):
 
     async def mutate(self) -> Operation[Self]:
         """Return a child offset by a uniform random step."""
-        delta = uniform(-self.mutation_scale, self.mutation_scale)
+        delta = experiment_random().uniform(-self.mutation_scale, self.mutation_scale)
         child = FloatGenome(
             self.phenotype + delta,
             target=self.target,

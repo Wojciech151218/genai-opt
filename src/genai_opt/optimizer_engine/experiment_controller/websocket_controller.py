@@ -91,7 +91,10 @@ class WebSocketExperimentController(ExperimentController):
     async def control_iteration(self, iteration_metadata: IterationMetadata) -> None:
         population_json = [
             {
-                "id": f"genome_{idx + 1}",
+                "id": state.genome_id or f"genome_{idx + 1}",
+                "parent_ids": state.parent_ids,
+                "operator_name": state.operator_name,
+                "generation_created": state.generation_created,
                 "phenotype": self._serialize_phenotype(state.phenotype),
                 "fitness": state.fitness,
                 "invocation": serialize_value(state.invocation),
@@ -103,6 +106,7 @@ class WebSocketExperimentController(ExperimentController):
             phase=iteration_metadata.phase.value if iteration_metadata.phase else "UNKNOWN",
             population_size=len(iteration_metadata.phenotype_states),
             population_json=population_json,
+            report=iteration_metadata.report_fields(),
         )
         self._last_iteration_message = msg
         await self._broadcast(msg)
@@ -114,6 +118,8 @@ class WebSocketExperimentController(ExperimentController):
                 iteration=iteration,
                 phase=phase.value,
                 operation_kind=operation.kind,
+                operation_id=str(operation.id),
+                calls=len(operation.provider_calls),
                 duration=operation.duration_seconds,
             )
         )

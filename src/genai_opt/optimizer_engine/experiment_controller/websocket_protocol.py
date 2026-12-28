@@ -24,6 +24,7 @@ class ServerIterationMessage(BaseModel):
     phase: str
     population_size: int = 0
     population_json: list[dict[str, Any]] = Field(default_factory=list)
+    report: dict[str, Any] = Field(default_factory=dict)
 
 
 class ServerOperationMessage(BaseModel):
@@ -34,3 +35,5 @@ class ServerOperationMessage(BaseModel):
     phase: str
     operation_kind: str
     duration: float | None = None
+    operation_id: str | None = None
+    calls: int = 0

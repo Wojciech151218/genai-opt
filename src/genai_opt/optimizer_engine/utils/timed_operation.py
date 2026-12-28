@@ -22,6 +22,7 @@ class AdapterResult(Generic[V]):
 
     value: V
     raw: Any | None = None
+    diagnostics: dict[str, Any] | None = None
 
 
 Outcome: TypeAlias = V | AdapterResult[V]
@@ -51,6 +52,7 @@ def build_operation(
 def _outcome_to_operation(outcome: Outcome[V], elapsed: float) -> Operation[V]:
     if isinstance(outcome, AdapterResult):
         operation = build_operation(outcome.value, outcome.raw, time_seconds=elapsed)
+        operation.diagnostics = outcome.diagnostics or {}
     else:
         operation = Operation(outcome)
     operation.set_duration(elapsed)

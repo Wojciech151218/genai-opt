@@ -2,7 +2,9 @@ import asyncio
 import json
 
 import websockets
+from experiments.float_genome import FloatGenome
 
+from genai_opt.optimizer_engine import Population
 from genai_opt.optimizer_engine.engine_state import IterationPhase
 from genai_opt.optimizer_engine.experiment_controller.websocket_controller import WebSocketExperimentController
 from genai_opt.optimizer_engine.iteration_metadata import IterationMetadata
@@ -18,7 +20,8 @@ def test_websocket_controller_broadcasts_iteration() -> None:
         port = controller._server.sockets[0].getsockname()[1]
 
         async with websockets.connect(f"ws://localhost:{port}") as websocket:
-            metadata = IterationMetadata(iteration=1)
+            genome = FloatGenome(5)
+            metadata = IterationMetadata.from_population(1, Population([genome]), [])
             metadata.phase = IterationPhase.MUTATE
             await controller.control_iteration(metadata)
 
@@ -27,6 +30,8 @@ def test_websocket_controller_broadcasts_iteration() -> None:
             assert data["type"] == "iteration"
             assert data["iteration"] == 1
             assert data["phase"] == IterationPhase.MUTATE.value
+            assert data["population_json"][0]["id"] == genome.genome_id
+            assert data["report"]["usage"]["calls"] == 0
 
         await controller.teardown()
 

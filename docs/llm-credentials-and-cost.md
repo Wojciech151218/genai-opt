@@ -63,9 +63,22 @@ counts and the model name, extracted automatically from the provider's response.
 `IterationMetadata` aggregates these into `total_tokens`, `total_cost` and
 `total_duration_seconds`, and `tokens_by_kind` breaks usage down by operation.
 
-Cost is the one field nothing fills in automatically, because per-token pricing is
-provider- and plan-specific. Token counts are recorded for you; set
-`LLMMetadata.cost` yourself if you want the cost totals to be non-zero.
+Supply a versioned `PriceBook` to the builder for automatic USD pricing per
+million input/output tokens. `engine.budget_manager.summary()` reports measured
+totals; check `usage_complete` and `cost_complete` before comparing runs.
+`summary("judge")` isolates judging calls. A rejected haiku can score zero
+locally without a judge call. `wall_clock_seconds` measures elapsed phase time;
+`total_duration_seconds` sums operation durations including concurrent work.
+
+`ExperimentBudget(max_calls=100, max_concurrency=2)` limits dispatches under
+the tracked adapters. Disable hidden retries (`max_retries=0`). Hard token or
+USD limits additionally require `input_bounds` (trusted per-model upper bounds,
+including schemas), a provider-enforced `max_tokens`, and for USD, a matching
+price. Custom adapters must dispatch each attempt through `tracked_invoke` or
+`tracked_ainvoke`; returning metadata after a call cannot enforce a reservation.
+`Engine.run()` returns the last complete population on a budget stop or raises
+`BudgetExceeded` if none exists. See `engine.progress.stop_reason`. A budget
+stop is terminal for that run, including after loading its checkpoint.
 
 Both the terminal controller and the checkpoint summary report tokens and cost per
 phase, so a run's usage is visible while it happens and after it finishes.
