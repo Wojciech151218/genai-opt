@@ -33,6 +33,27 @@ one. A changed configuration is refused; `--new-trial` starts `<run_id>-t2` besi
 run. Held-out evaluation picks the winner on validation, then scores only that prompt on
 the test panel; the best seed prompt gets the same treatment as a baseline.
 
+## Protocol safeguards
+
+* **Pairing and order.** Runs are paired by seed; within a seed the variants are shuffled
+  with `order_seed`, and the order used is written to `run_order.json`.
+* **Winners before test.** With `freeze_before_test`, a run stops after validation and
+  stores its winner. `finalize` first checks that every planned run is finished, writes
+  `frozen_winners.json` once with a content hash, and only then scores the frozen winners on
+  the test panel. A later change of any winner is refused, so nothing is re-selected after
+  test data has been seen.
+* **Same budget.** A shared `budget` in the configuration applies to every variant; the
+  summary reports `stop_reason` and `iterations_done`, so a method that spends its budget on
+  extra samples is visible as having completed fewer generations
+  (`configs/block_c_offline.json`).
+
+### Before a paid pilot
+
+The team fills in, in the configuration: total limit, pilot limit, unit, models and
+versions, input and output prices (`prices`, `simulated: false`), and a separate
+`final_budget`. Use `estimate` first; it is an upper-limit prediction. The pilot has its own
+cases and seeds, and its results are never added to the main series.
+
 ## Replay
 
 Replay loads the full table of candidate × case × sample of a finished run and re-decides

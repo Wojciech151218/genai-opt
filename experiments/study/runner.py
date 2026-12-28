@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
 import importlib.metadata
 import json
 import platform
@@ -20,6 +21,7 @@ import random
 import subprocess
 import time
 from collections import defaultdict
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -249,48 +251,72 @@ async def _evaluate_group(task: Task, llm, prompts: list[str], panel, config: St
     return scores, genomes, final.calls, error
 
 
-def final_evaluation(task: Task, llm, config: StudyConfig, population) -> dict[str, Any]:
-    """Pick finalists on validation, then evaluate the winner (and the best seed prompt) on test."""
+def _finalists(population, count: int) -> list[str]:
     ranked = sorted(population.population, key=lambda g: g.evaluation, reverse=True)
     finalists: list[str] = []
     for genome in ranked:
         prompt = str(genome.phenotype.system_prompt)
         if prompt not in finalists:
             finalists.append(prompt)
-        if len(finalists) == config.validation_finalists:
+        if len(finalists) == count:
             break
-    validation = task.panel("validation", repeats=config.validation_repeats)
+    return finalists
+
+
+def _evaluate(task, llm, config, prompts, panel, split, phase):
+    scores, genomes, used, error = asyncio.run(_evaluate_group(task, llm, prompts, panel, config, split, phase))
+    return scores, genomes, used, error
+
+
+def select_winner(task: Task, llm, config: StudyConfig, prompts: list[str], label: str):
+    """Score ``prompts`` on validation and pick the best one. Test data is never touched."""
+    panel = task.panel("validation", repeats=config.validation_repeats)
+    scores, _, used, error = _evaluate(task, llm, config, prompts, panel, "validation", f"validation_{label}")
+    if error or any(s is None for s in scores):
+        return {"error": error or "incomplete validation"}, used
+    best = max(range(len(prompts)), key=lambda i: scores[i])
+    return {
+        "candidates": prompts,
+        "validation_scores": scores,
+        "winner_prompt": prompts[best],
+        "validation_score": scores[best],
+    }, used
+
+
+def test_winner(task: Task, llm, config: StudyConfig, prompt: str, label: str):
+    """Score one frozen winner on the test panel."""
     test = task.panel("test", repeats=config.test_repeats)
+    scores, genomes, used, error = _evaluate(task, llm, config, [prompt], test, "test", f"test_{label}")
+    result: dict[str, Any] = {"test_score": scores[0], "error": error}
+    if genomes[0].has_complete_evaluation:
+        result["test_by_case"] = {case: sum(v) / len(v) for case, v in genomes[0].sample_scores().items()}
+    return result, used
+
+
+test_winner.__test__ = False  # type: ignore[attr-defined]  # not a pytest test
+
+
+def final_evaluation(task: Task, llm, config: StudyConfig, population) -> dict[str, Any]:
+    """Pick finalists on validation, then evaluate the winner (and the best seed prompt) on test.
+
+    With ``freeze_before_test`` the test step is left out; ``finalize_study`` does it after
+    every winner of the study has been frozen.
+    """
     calls: list[Any] = []
 
-    def evaluate(prompts, panel, split, phase):
-        scores, genomes, used, error = asyncio.run(_evaluate_group(task, llm, prompts, panel, config, split, phase))
+    def one(prompts, label):
+        picked, used = select_winner(task, llm, config, prompts, label)
         calls.extend(used)
-        return scores, genomes, error
+        if "error" not in picked and not config.freeze_before_test:
+            tested, used = test_winner(task, llm, config, picked["winner_prompt"], label)
+            calls.extend(used)
+            picked.update(tested)
+        elif "error" not in picked:
+            picked.update(test_score=None, error=None)
+        return picked
 
-    def pick(prompts, label):
-        scores, _, error = evaluate(prompts, validation, "validation", f"validation_{label}")
-        if error or any(s is None for s in scores):
-            return {"error": error or "incomplete validation"}
-        best = max(range(len(prompts)), key=lambda i: scores[i])
-        test_scores, genomes, test_error = evaluate([prompts[best]], test, "test", f"test_{label}")
-        result: dict[str, Any] = {
-            "candidates": prompts,
-            "validation_scores": scores,
-            "winner_prompt": prompts[best],
-            "validation_score": scores[best],
-            "test_score": test_scores[0],
-            "error": test_error,
-        }
-        if genomes[0].has_complete_evaluation:
-            result["test_by_case"] = {case: sum(v) / len(v) for case, v in genomes[0].sample_scores().items()}
-        return result
-
-    evolved = pick(finalists, "evolved")
-    baseline = None
-    if config.baseline:
-        seeds = list(task_seed_prompts(config.task))
-        baseline = pick(seeds, "baseline")
+    evolved = one(_finalists(population, config.validation_finalists), "evolved")
+    baseline = one(list(task_seed_prompts(config.task)), "baseline") if config.baseline else None
     return {"evolved": evolved, "baseline": baseline, "usage": _usage(calls)}
 
 
@@ -399,13 +425,107 @@ def run_one(
     return run_dir, action
 
 
+def run_order(config: StudyConfig) -> list[tuple[int, str]]:
+    """The (seed, variant) order of a study: paired by seed, shuffled within a seed, reproducibly."""
+    order: list[tuple[int, str]] = []
+    for seed in config.seeds:
+        names = [v.name for v in config.variants]
+        if config.randomize_order:
+            random.Random(f"{config.order_seed}|{seed}").shuffle(names)
+        order.extend((seed, name) for name in names)
+    return order
+
+
 def run_study(config: StudyConfig, root: Path = DEFAULT_ROOT, *, new_trial: bool = False) -> list[tuple[Path, str]]:
-    """Run every variant for every seed, in a fixed order."""
-    return [
-        run_one(config, variant, seed, root, new_trial=new_trial)
-        for seed in config.seeds
-        for variant in config.variants
-    ]
+    """Run every variant for every seed. The order is recorded in ``run_order.json``."""
+    variants = {v.name: v for v in config.variants}
+    order = run_order(config)
+    study_dir = root / config.study_id
+    study_dir.mkdir(parents=True, exist_ok=True)
+    _write(study_dir / "run_order.json", [{"seed": seed, "variant": name} for seed, name in order])
+    return [run_one(config, variants[name], seed, root, new_trial=new_trial) for seed, name in order]
+
+
+def finalize_study(config: StudyConfig, root: Path = DEFAULT_ROOT) -> dict[str, Any]:
+    """Freeze every winner, then score the frozen winners on the test panel.
+
+    Refuses to start while any planned run is missing or unfinished. The frozen file
+    is written once, with a content hash, and is the only source of what is tested:
+    nothing is re-selected after test data has been seen.
+    """
+    study_dir = root / config.study_id
+    expected = [run_id_for(v, s) for s in config.seeds for v in config.variants]
+    summaries = {}
+    for run_id in expected:
+        path = study_dir / run_id / "summary.json"
+        if not path.exists():
+            raise StudyError(f"{run_id} has not finished; every run must finish before the test starts")
+        summaries[run_id] = json.loads(path.read_text())
+    frozen_path = study_dir / "frozen_winners.json"
+    winners = {
+        run_id: {
+            "evolved": s["final"]["evolved"].get("winner_prompt"),
+            "baseline": (s["final"]["baseline"] or {}).get("winner_prompt"),
+        }
+        for run_id, s in summaries.items()
+    }
+    digest = hashlib.sha256(json.dumps(winners, sort_keys=True).encode()).hexdigest()
+    if frozen_path.exists():
+        frozen = json.loads(frozen_path.read_text())
+        if frozen["sha256"] != digest:
+            raise StudyError("The winners no longer match frozen_winners.json; the selection must not change")
+    else:
+        frozen = {
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "config_hash": config.config_hash(),
+            "winners": winners,
+            "sha256": digest,
+        }
+        _write(frozen_path, frozen)
+    task = get_task(config.task)
+    tested = 0
+    for run_id, summary in summaries.items():
+        final = summary["final"]
+        seed = summary["seed"]
+        llm = make_llm(config, seed)
+        calls: list[Any] = []
+        for label, key in (("evolved", "evolved"), ("baseline", "baseline")):
+            prompt = frozen["winners"][run_id][key]
+            if prompt is None or final[key].get("test_score") is not None:
+                continue
+            result, used = test_winner(task, llm, config, prompt, label)
+            final[key].update(result)
+            calls.extend(used)
+            tested += 1
+        if calls:
+            previous = final["usage"]["total"]["calls"]
+            final["usage"] = _usage_merge(final["usage"], _usage(calls))
+            assert final["usage"]["total"]["calls"] >= previous
+            _write(study_dir / run_id / "summary.json", summary)
+    return {"frozen": str(frozen_path), "sha256": digest, "tested": tested}
+
+
+def _usage_merge(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    def add(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        cost = (
+            None
+            if a["cost_usd"] is None or b["cost_usd"] is None
+            else str(Decimal(a["cost_usd"]) + Decimal(b["cost_usd"]))
+        )
+        return {
+            "calls": a["calls"] + b["calls"],
+            "tokens_in": a["tokens_in"] + b["tokens_in"],
+            "tokens_out": a["tokens_out"] + b["tokens_out"],
+            "cost_usd": cost,
+            "usage_complete": a["usage_complete"] and b["usage_complete"],
+        }
+
+    roles = set(first["by_role"]) | set(second["by_role"])
+    empty = {"calls": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": "0", "usage_complete": True}
+    return {
+        "total": add(first["total"], second["total"]),
+        "by_role": {r: add(first["by_role"].get(r, empty), second["by_role"].get(r, empty)) for r in sorted(roles)},
+    }
 
 
 __all__ = ["PanelPromptGenome", "StudyError", "run_one", "run_study"]

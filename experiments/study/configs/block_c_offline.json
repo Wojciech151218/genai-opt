@@ -1,0 +1,27 @@
+{
+  "study_id": "block-c-offline",
+  "task": "haiku",
+  "backend": "fake",
+  "model": "offline-sim",
+  "population_size": 6,
+  "iterations": 4,
+  "mutation_rate": 0.35,
+  "train_cases": 3,
+  "seeds": [0, 1, 2],
+  "variants": [
+    {"name": "reuse", "policy": "reuse", "replacement": "truncation", "k": 3},
+    {"name": "uniform2", "policy": "reuse", "replacement": "truncation", "k": 3, "repeats": 2},
+    {"name": "adaptive", "policy": "adaptive", "replacement": "truncation", "k": 3, "policy_params": {"max_samples": 3}}
+  ],
+  "budget": {"max_calls": 150, "input_bound": 100000},
+  "validation_finalists": 3,
+  "freeze_before_test": true,
+  "baseline": false,
+  "prices": {
+    "version": "simulated-v1",
+    "effective_date": "2026-12-01",
+    "input_usd_per_million": "0.15",
+    "output_usd_per_million": "0.60",
+    "simulated": true
+  }
+}
