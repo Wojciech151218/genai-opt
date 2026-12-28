@@ -16,6 +16,7 @@ from langchain_core.messages import HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
+from experiments.case_panel import Case, CasePanel, LocalScore, PanelPromptGenome
 from genai_opt.adapters.simple_system_prompt_genome import (
     SimpleSystemPromptGenome,
     SimpleSystemPromptPhenotype,
@@ -25,9 +26,10 @@ from genai_opt.adapters.simple_system_prompt_genome import (
     mutate_prompt_function,
     render_system_prompt,
 )
-from genai_opt.adapters.simple_system_prompt_genome.helpers import AdapterResult, extract_parsed
+from genai_opt.adapters.simple_system_prompt_genome.helpers import AdapterResult, extract_parsed, llm_to_config
 from genai_opt.env import load_openai_api_key
 from genai_opt.optimizer_engine import (
+    EvaluationContext,
     ExperimentBuilder,
     FilesystemCheckpointer,
     Population,
@@ -44,6 +46,8 @@ from genai_opt.optimizer_engine import (
     random_mutation,
     tournament_selection,
 )
+from genai_opt.optimizer_engine.budget import ExperimentBudget, PriceBook, tracked_ainvoke
+from genai_opt.optimizer_engine.evaluation_policy import EvaluationPolicy
 
 DEFAULT_ITERATIONS = 5
 DEFAULT_MUTATION_RATE = 0.35
@@ -78,6 +82,42 @@ SYNTHETIC_SCENARIOS: tuple[str, ...] = (
     "digital marketplace orders mixing everyday micro-purchases with high-ticket orders",
     "omnichannel retail transactions across North America, Europe, and Japan",
 )
+
+# Scenario families. Paraphrases of one family share a group and must stay in one split.
+SCENARIO_FAMILIES: dict[str, tuple[str, ...]] = {
+    "cross-border-tech": (
+        SYNTHETIC_SCENARIOS[0],
+        "cross-border laptops, mobile data plans, and airline tickets",
+    ),
+    "flash-sales": (
+        SYNTHETIC_SCENARIOS[1],
+        "limited-time retail promotions on clothing, kitchenware, furniture, and jewellery",
+    ),
+    "marketplace-mix": (
+        SYNTHETIC_SCENARIOS[2],
+        "an online marketplace combining low-cost accessories with occasional expensive collectibles",
+    ),
+    "omnichannel": (
+        SYNTHETIC_SCENARIOS[3],
+        "stores and web shops selling to customers in the United States, Germany, and Japan",
+    ),
+    "subscriptions": (
+        "streaming, cloud storage, and online learning subscriptions billed in several currencies",
+        "monthly software licences and game passes paid by card and digital wallet",
+    ),
+    "services": (
+        "food delivery, ride hailing, and event ticketing across several European cities",
+        "hotel stays, car rentals, and concert tickets booked from different countries",
+    ),
+}
+SCENARIO_SPLITS: dict[str, str] = {
+    "cross-border-tech": "train",
+    "flash-sales": "train",
+    "subscriptions": "train",
+    "marketplace-mix": "validation",
+    "omnichannel": "test",
+    "services": "test",
+}
 
 SEED_SYSTEM_PROMPTS: tuple[str, ...] = (
     "You generate synthetic e-commerce transaction records for analytics testing.",
@@ -306,30 +346,91 @@ def score_batch_deterministically(batch: SyntheticTransactionsBatch) -> Determin
     )
 
 
+LOCAL_SCORE_MAX = 70.0
+JUDGE_SCORE_MAX = 30.0
+FITNESS_RANGE = (0.0, LOCAL_SCORE_MAX + JUDGE_SCORE_MAX)
+RUBRIC_VERSION = "synthetic-transactions-v2"
+
+
+def local_synthetic_score(
+    batch: SyntheticTransactionsBatch,
+    *,
+    judge_min_deterministic_score: float = JUDGE_MIN_DETERMINISTIC_SCORE,
+) -> LocalScore:
+    """The free part ``D`` in ``[0, 70]`` and what the judge could still add.
+
+    A batch failing the gate scores ``D = 0``; a batch below the judge threshold
+    keeps its ``D``. Neither is sent to the judge, so ``J = 0`` for both. Before
+    the judge runs, the final fitness lies in ``[D, D + 30]``.
+    """
+    if not passes_deterministic_gate(batch):
+        return LocalScore(
+            0.0,
+            JUDGE_SCORE_MAX,
+            skip_judge=True,
+            diagnostics={"gate_passed": False, "local_score": 0.0, "judged": False},
+        )
+    breakdown = score_batch_deterministically(batch)
+    return LocalScore(
+        breakdown.total,
+        JUDGE_SCORE_MAX,
+        skip_judge=breakdown.total < judge_min_deterministic_score,
+        diagnostics={
+            "gate_passed": True,
+            "constraint_score": breakdown.constraint_score,
+            "diversity_score": breakdown.diversity_score,
+            "distribution_score": breakdown.distribution_score,
+            "local_score": breakdown.total,
+            "judged": breakdown.total >= judge_min_deterministic_score,
+        },
+    )
+
+
+def judge_synthetic_batch_function(
+    llm: BaseChatModel,
+) -> Callable[[SyntheticTransactionsBatch, Any, LocalScore], Awaitable[AdapterResult[float]]]:
+    """The paid judge part ``J`` in ``[0, 30]``, routed through the budget accounting."""
+
+    async def judge(batch: SyntheticTransactionsBatch, _case: Any, _local: LocalScore) -> AdapterResult[float]:
+        return await _judge_part(llm, batch)
+
+    return judge
+
+
+async def _judge_part(llm: BaseChatModel, batch: SyntheticTransactionsBatch) -> AdapterResult[float]:
+    prompt_template = ChatPromptTemplate.from_messages([("system", EVALUATE_PROMPT), ("human", "{batch_json}")])
+    structured_llm = llm.with_structured_output(SyntheticBatchEvaluation, include_raw=True)
+    result = await tracked_ainvoke(llm, prompt_template | structured_llm, {"batch_json": batch.model_dump_json()})
+    evaluation = extract_parsed(result)
+    part = JUDGE_SCORE_MAX * (0.5 * evaluation.domain_realism + 0.5 * evaluation.anomaly_plausibility) / 100.0
+    return AdapterResult(
+        part,
+        raw=result,
+        diagnostics={
+            "domain_realism": evaluation.domain_realism,
+            "anomaly_plausibility": evaluation.anomaly_plausibility,
+            "judge_score": part,
+        },
+    )
+
+
 def evaluate_synthetic_batch_function(
     llm: BaseChatModel,
     *,
     judge_min_deterministic_score: float = JUDGE_MIN_DETERMINISTIC_SCORE,
 ) -> Callable[[SyntheticTransactionsBatch], Awaitable[float | AdapterResult[float]]]:
+    """Fitness ``D + J`` of one batch. Components are exported as diagnostics."""
+
     async def evaluate(invocation: SyntheticTransactionsBatch) -> float | AdapterResult[float]:
-        if not passes_deterministic_gate(invocation):
-            return 0.0
-
-        deterministic = score_batch_deterministically(invocation)
-        if deterministic.total < judge_min_deterministic_score:
-            return deterministic.total
-
-        prompt_template = ChatPromptTemplate.from_messages(
-            [
-                ("system", EVALUATE_PROMPT),
-                ("human", "{batch_json}"),
-            ]
+        local = local_synthetic_score(invocation, judge_min_deterministic_score=judge_min_deterministic_score)
+        if local.skip_judge:
+            return AdapterResult(local.score, diagnostics={**local.diagnostics, "judge_score": 0.0})
+        judged = await _judge_part(llm, invocation)
+        return AdapterResult(
+            local.score + judged.value,
+            raw=judged.raw,
+            diagnostics={**local.diagnostics, **judged.diagnostics},
         )
-        structured_llm = llm.with_structured_output(SyntheticBatchEvaluation, include_raw=True)
-        result = await (prompt_template | structured_llm).ainvoke({"batch_json": invocation.model_dump_json()})
-        evaluation = extract_parsed(result)
-        judge_score = 30.0 * (0.5 * evaluation.domain_realism + 0.5 * evaluation.anomaly_plausibility) / 100.0
-        return AdapterResult(deterministic.total + judge_score, raw=result)
 
     return evaluate
 
@@ -341,6 +442,104 @@ def build_synthetic_data_task_message(scenario: str | None = None) -> HumanMessa
             "Generate a realistic batch of synthetic international e-commerce transactions "
             f"for fraud-analytics benchmarking across {selected_scenario}."
         )
+    )
+
+
+def synthetic_panel(split: str = "train", *, repeats: int = 1) -> CasePanel:
+    """A fixed panel of scenarios for one split. Families never cross splits."""
+    cases = tuple(
+        Case(case_id=f"{family}-{n}", text=scenario, group=family)
+        for family, scenarios in SCENARIO_FAMILIES.items()
+        if SCENARIO_SPLITS[family] == split
+        for n, scenario in enumerate(scenarios)
+    )
+    return CasePanel(name="synthetic-scenarios", split=split, cases=cases, repeats=repeats, version=RUBRIC_VERSION)  # type: ignore[arg-type]
+
+
+def synthetic_panel_functions(
+    llm: BaseChatModel,
+    panel: CasePanel,
+    *,
+    judge_llm: BaseChatModel | None = None,
+    judge_min_deterministic_score: float = JUDGE_MIN_DETERMINISTIC_SCORE,
+) -> dict[str, Any]:
+    """Collaborators of a panel genome, also needed to restore one from a checkpoint."""
+
+    async def invoke(phenotype: SimpleSystemPromptPhenotype, case: Case):
+        return await invoke_task_message_function(
+            build_synthetic_data_task_message(case.text), SyntheticTransactionsBatch
+        )(phenotype)
+
+    async def evaluate(batch: SyntheticTransactionsBatch, _case: Case):
+        local = local_synthetic_score(batch, judge_min_deterministic_score=judge_min_deterministic_score)
+        return AdapterResult(local)
+
+    return {
+        "panel": panel,
+        "case_invoke_function": invoke,
+        "case_evaluate_function": evaluate,
+        "case_judge_function": judge_synthetic_batch_function(judge_llm or llm),
+        "mutate_function": mutate_prompt_function(MUTATE_PROMPT, llm),
+        "crossover_function": crossover_prompt_function(CROSSOVER_PROMPT, llm),
+    }
+
+
+def _synthetic_panel_context(llm: BaseChatModel, judge: BaseChatModel, panel: CasePanel) -> EvaluationContext:
+    config = llm_to_config(llm)
+    return EvaluationContext(
+        task_id=f"synthetic-panel-{panel.fingerprint()}",
+        task_text=" | ".join(case.text for case in panel.cases),
+        dataset_version=panel.version,
+        split=panel.split,
+        model=config.get("model", llm._llm_type),
+        temperature=config.get("temperature"),
+        max_tokens=config.get("max_tokens"),
+        judge=llm_to_config(judge).get("model", judge._llm_type),
+        rubric_version=f"{RUBRIC_VERSION}:gate={JUDGE_MIN_DETERMINISTIC_SCORE}",
+        schema_version="SyntheticTransactionsBatch-v1",
+    )
+
+
+def build_synthetic_panel_experiment(
+    llm: BaseChatModel,
+    *,
+    panel: CasePanel | None = None,
+    judge_llm: BaseChatModel | None = None,
+    iterations: int = DEFAULT_ITERATIONS,
+    mutation_rate: float = DEFAULT_MUTATION_RATE,
+    population_size: int = DEFAULT_POPULATION_SIZE,
+    checkpoint_dir: str | Path | None = None,
+    budget: ExperimentBudget | None = None,
+    prices: PriceBook | None = None,
+    evaluation_policy: EvaluationPolicy | None = None,
+    replacement_policy: ReplacementPolicy | None = None,
+) -> ExperimentBuilder[SimpleSystemPromptPhenotype, Any]:
+    """Assemble a scenario-panel experiment. Pair ``BoundedEvaluation`` with ``truncation_replacement(k)``.
+
+    Before the judge runs, a scenario's score lies in ``[D, D + 30]``, so the
+    judge is skipped for a candidate whose best possible mean cannot reach the
+    survivors.
+    """
+    panel = panel or synthetic_panel()
+    functions = synthetic_panel_functions(llm, panel, judge_llm=judge_llm)
+    return ExperimentBuilder(
+        evaluation_context=_synthetic_panel_context(llm, judge_llm or llm, panel),
+        budget=budget,
+        prices=prices,
+        inital_population_strategy=cycle_seeds_initial_population_strategy(
+            SEED_SYSTEM_PROMPTS,
+            lambda seed: PanelPromptGenome(SimpleSystemPromptPhenotype(system_prompt=seed, llm=llm), **functions),
+            population_size=population_size,
+        ),
+        convergence_criterion=iteration_limited_convergence(iterations),
+        mutation_policy=random_mutation(mutation_rate),
+        reproduction_policy=ReproductionPolicy(generational_reproduction(population_size), tournament_selection),
+        checkpointer=FilesystemCheckpointer(checkpoint_dir, restore_context={**functions, "llm": llm})
+        if checkpoint_dir
+        else None,
+        experiment_controller=TerminalController(),
+        evaluation_policy=evaluation_policy,
+        replacement_policy=replacement_policy,
     )
 
 
