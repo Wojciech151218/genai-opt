@@ -70,6 +70,12 @@ class StudyConfig(BaseModel, extra="forbid"):
     train_cases: int | None = Field(default=None, description="Use only the first N training cases")
     seeds: list[int] = Field(default_factory=lambda: [0])
     variants: list[VariantSpec]
+    freeze_before_test: bool = Field(
+        default=False,
+        description="Stop after validation; winners are frozen by `finalize` before any test case is scored",
+    )
+    randomize_order: bool = Field(default=True, description="Shuffle the variants within each seed, reproducibly")
+    order_seed: int = 0
     baseline: bool = Field(default=True, description="Also evaluate the best seed prompt on validation and test")
     validation_finalists: int = Field(default=3, ge=1)
     validation_repeats: int = Field(default=1, ge=1)

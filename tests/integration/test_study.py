@@ -14,7 +14,7 @@ from experiments.study.estimate import estimate_study
 from experiments.study.offline_model import CLAUSES, OfflineChatModel, prompt_quality
 from experiments.study.replay import replay_run, replay_study
 from experiments.study.report import build_report
-from experiments.study.runner import StudyError, run_one, run_study
+from experiments.study.runner import StudyError, finalize_study, run_one, run_order, run_study
 
 PRICES = {
     "version": "simulated-v1",
@@ -327,3 +327,102 @@ def test_mutation_appends_a_clause_and_crossover_merges_clauses():
         f"Prompt A:\nBe a poet.\n\nPrompt B:\nBe wise. {clause}\n\nReturn"
     )
     assert clause in merged["parsed"].system_prompt
+
+
+def _frozen_config(**overrides):
+    return _config(
+        study_id="frozen",
+        freeze_before_test=True,
+        seeds=[0, 1],
+        baseline=True,
+        **overrides,
+    )
+
+
+def test_with_freezing_no_test_case_is_scored_until_finalize(tmp_path):
+    config = _frozen_config()
+    run_study(config, tmp_path)
+    study = tmp_path / "frozen"
+    summaries = [json.loads(p.read_text()) for p in sorted(study.glob("*/summary.json"))]
+
+    assert len(summaries) == 4 and not (study / "frozen_winners.json").exists()
+    for summary in summaries:
+        assert summary["final"]["evolved"]["test_score"] is None and summary["final"]["evolved"]["winner_prompt"]
+    before = [s["final"]["usage"]["total"]["calls"] for s in summaries]
+
+    outcome = finalize_study(config, tmp_path)
+
+    frozen = json.loads((study / "frozen_winners.json").read_text())
+    assert outcome["sha256"] == frozen["sha256"] and outcome["tested"] == 8
+    for path in sorted(study.glob("*/summary.json")):
+        summary = json.loads(path.read_text())
+        assert summary["final"]["evolved"]["test_score"] is not None
+        assert summary["final"]["evolved"]["winner_prompt"] == frozen["winners"][summary["run_id"]]["evolved"]
+    after = [
+        json.loads(p.read_text())["final"]["usage"]["total"]["calls"] for p in sorted(study.glob("*/summary.json"))
+    ]
+    assert all(b > a for a, b in zip(before, after, strict=True))
+
+
+def test_finalize_is_idempotent_and_refuses_a_changed_selection(tmp_path):
+    config = _frozen_config()
+    run_study(config, tmp_path)
+    finalize_study(config, tmp_path)
+
+    assert finalize_study(config, tmp_path)["tested"] == 0
+
+    path = tmp_path / "frozen" / "full-seed0" / "summary.json"
+    summary = json.loads(path.read_text())
+    summary["final"]["evolved"]["winner_prompt"] = "something chosen after seeing the test"
+    path.write_text(json.dumps(summary))
+    with pytest.raises(StudyError, match="must not change"):
+        finalize_study(config, tmp_path)
+
+
+def test_finalize_waits_for_every_planned_run(tmp_path):
+    config = _frozen_config()
+    run_one(config, config.variants[0], 0, tmp_path)
+
+    with pytest.raises(StudyError, match="every run must finish"):
+        finalize_study(config, tmp_path)
+
+
+def test_the_run_order_is_paired_by_seed_shuffled_within_a_seed_and_reproducible(tmp_path):
+    config = _config(
+        seeds=[0, 1, 2, 3],
+        variants=[{"name": n, "policy": "full", "replacement": "truncation", "k": 2} for n in "abcd"],
+    )
+
+    order = run_order(config)
+
+    assert order == run_order(config)
+    assert [s for s, _ in order] == [0] * 4 + [1] * 4 + [2] * 4 + [3] * 4
+    per_seed = [[v for s, v in order if s == seed] for seed in range(4)]
+    assert all(sorted(p) == list("abcd") for p in per_seed) and len({tuple(p) for p in per_seed}) > 1
+    ordered = _config(randomize_order=False, variants=config.model_dump()["variants"], seeds=[0, 1])
+    assert [v for _, v in run_order(ordered)][:4] == list("abcd")
+    assert run_order(config) != run_order(config.model_copy(update={"order_seed": 99}))
+
+
+def test_run_study_records_the_order_it_used(tmp_path):
+    config = _config(study_id="ordered")
+    run_study(config, tmp_path)
+
+    recorded = json.loads((tmp_path / "ordered" / "run_order.json").read_text())
+
+    assert [(r["seed"], r["variant"]) for r in recorded] == __import__(
+        "experiments.study.runner", fromlist=["x"]
+    ).run_order(config)
+
+
+def test_the_command_line_finalizes(tmp_path, capsys):
+    path = tmp_path / "frozen.json"
+    config = _config(study_id="fz", freeze_before_test=True)
+    path.write_text(config.model_dump_json())
+    root = str(tmp_path / "out")
+
+    main(["run", "--config", str(path), "--root", root])
+    capsys.readouterr()
+    assert main(["finalize", "--config", str(path), "--root", root]) == 0
+
+    assert '"tested"' in capsys.readouterr().out

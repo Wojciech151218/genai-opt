@@ -11,7 +11,7 @@ from experiments.study.config import load_config
 from experiments.study.estimate import estimate_study
 from experiments.study.replay import replay_study
 from experiments.study.report import build_report
-from experiments.study.runner import DEFAULT_ROOT, run_study
+from experiments.study.runner import DEFAULT_ROOT, finalize_study, run_study
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,6 +25,9 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--root", default=str(DEFAULT_ROOT))
         if name == "run":
             command.add_argument("--new-trial", action="store_true", help="start new runs instead of resuming")
+    finalize = sub.add_parser("finalize", help="freeze every winner, then score the frozen winners on test")
+    finalize.add_argument("--config", required=True)
+    finalize.add_argument("--root", default=str(DEFAULT_ROOT))
     replay = sub.add_parser("replay")
     replay.add_argument("--config", required=True)
     replay.add_argument("--policy", required=True, choices=["full", "reuse", "bounded", "adaptive"])
@@ -47,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "run":
         for path, action in run_study(config, Path(args.root), new_trial=args.new_trial):
             print(f"{action}: {path}")
+    elif args.command == "finalize":
+        print(json.dumps(finalize_study(config, Path(args.root)), indent=2))
     else:
         for result in replay_study(config, Path(args.root), args.policy, json.loads(args.params)):
             keys = ("run_id", "complete_generations", "incomplete_generations", "top_k_mismatches", "replay_cost_usd")
