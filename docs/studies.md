@@ -54,6 +54,19 @@ versions, input and output prices (`prices`, `simulated: false`), and a separate
 `final_budget`. Use `estimate` first; it is an upper-limit prediction. The pilot has its own
 cases and seeds, and its results are never added to the main series.
 
+## Analysis
+
+`python -m experiments.study analyze --study-id <id> --baseline full --delta 3` pairs runs by
+seed and reports, per method: the quality difference against the baseline with a percentile
+bootstrap interval and **every** individual difference, the cost saving
+`100 x (1 - cost_method / cost_baseline)` (only for a positive baseline cost), call counts by
+role for optimisation and final evaluation, the validation-minus-test gap, and a verdict.
+Quality is called *within tolerance* only when the lower bound of the interval lies above
+`-delta`; a missing difference proves nothing, and with fewer than five paired runs the
+interval carries a precision warning. For the TOP-K question it lists, from the replays, the
+number of comparisons, incomplete generations, TOP-K mismatches and the share of judge calls
+skipped. Seeds missing from either side of a pair are left out and named.
+
 ## Replay
 
 Replay loads the full table of candidate × case × sample of a finished run and re-decides

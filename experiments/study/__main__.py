@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from experiments.study.analysis import write_analysis
 from experiments.study.config import load_config
 from experiments.study.estimate import estimate_study
 from experiments.study.replay import replay_study
@@ -33,11 +34,23 @@ def main(argv: list[str] | None = None) -> int:
     replay.add_argument("--policy", required=True, choices=["full", "reuse", "bounded", "adaptive"])
     replay.add_argument("--params", default="{}", help="JSON policy parameters")
     replay.add_argument("--root", default=str(DEFAULT_ROOT))
+    analyze = sub.add_parser("analyze", help="paired quality, saving and TOP-K analysis from stored files")
+    analyze.add_argument("--study-id", required=True)
+    analyze.add_argument("--baseline", default="full")
+    analyze.add_argument("--delta", type=float, default=3.0, help="quality tolerance in score points")
+    analyze.add_argument("--resamples", type=int, default=10_000)
+    analyze.add_argument("--seed", type=int, default=0)
+    analyze.add_argument("--root", default=str(DEFAULT_ROOT))
     report = sub.add_parser("report")
     report.add_argument("--study-id", required=True)
     report.add_argument("--root", default=str(DEFAULT_ROOT))
     args = parser.parse_args(argv)
 
+    if args.command == "analyze":
+        options = {"baseline": args.baseline, "delta": args.delta, "resamples": args.resamples, "seed": args.seed}
+        for name, path in write_analysis(Path(args.root) / args.study_id, **options).items():
+            print(f"{name}: {path}")
+        return 0
     if args.command == "report":
         for name, path in build_report(Path(args.root) / args.study_id).items():
             print(f"{name}: {path}")
