@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Generic
 
+from genai_opt.optimizer_engine.evaluation_policy.evaluation_policy import EvaluationPolicy, _resolve_policy
 from genai_opt.optimizer_engine.genome import Genome
 from genai_opt.optimizer_engine.operation import Operation
 from genai_opt.optimizer_engine.utils.typevars import Inv, P
@@ -57,37 +58,47 @@ class Population(Generic[P, Inv]):
         for genome in self.population:
             lambda_function(genome)
 
-    async def evaluate_population(self, *, skip_evaluated: bool = False) -> list[Operation]:
+    async def evaluate_population(
+        self, *, skip_evaluated: bool = False, evaluation_policy: EvaluationPolicy | None = None
+    ) -> list[Operation]:
         """Invoke and evaluate genomes, returning all operations at once.
 
         Use :meth:`evaluate_population_stream` instead when you want to observe
         or log progress while a slow LLM-backed generation is still running.
 
         Args:
-            skip_evaluated: Leave genomes with a stored fitness unchanged.
+            skip_evaluated: Shorthand for using ``ReuseEvaluation``.
+            evaluation_policy: Selects the genomes to invoke and score.
         """
-        return [operation async for operation in self.evaluate_population_stream(skip_evaluated=skip_evaluated)]
+        stream = self.evaluate_population_stream(skip_evaluated=skip_evaluated, evaluation_policy=evaluation_policy)
+        return [operation async for operation in stream]
 
-    async def evaluate_population_stream(self, *, skip_evaluated: bool = False) -> AsyncIterator[Operation]:
+    async def evaluate_population_stream(
+        self, *, skip_evaluated: bool = False, evaluation_policy: EvaluationPolicy | None = None
+    ) -> AsyncIterator[Operation]:
         """Yield each selected genome's invocation and evaluation as they complete.
 
         A genome begins evaluation immediately after its own invocation. Other
         genomes continue invoking or evaluating concurrently.
 
-        When ``skip_evaluated`` is true, genomes that already have a stored
-        fitness are left untouched and produce no operations.
+        Args:
+            skip_evaluated: Reuse stored invocation and fitness pairs.
+            evaluation_policy: Plans work before scheduling. Defaults to full
+                evaluation unless ``skip_evaluated`` is set.
 
         Yields:
             Two operations per evaluated genome, an invoke followed by an
             evaluate, in completion order rather than population order.
 
         Raises:
+            ValueError: If the policy conflicts with ``skip_evaluated=True``.
             BaseException: The first error raised by any genome. Remaining tasks
                 are cancelled before it propagates.
         """
         operations: asyncio.Queue[Operation | BaseException] = asyncio.Queue()
 
-        genomes_to_evaluate = [genome for genome in self.population if not skip_evaluated or not genome.has_evaluation]
+        policy = _resolve_policy(evaluation_policy, skip_evaluated)
+        genomes_to_evaluate = policy.plan(self.population)
 
         async def invoke_and_evaluate(genome: Genome[P, Inv]) -> None:
             try:
@@ -98,7 +109,7 @@ class Population(Generic[P, Inv]):
 
         tasks = [asyncio.create_task(invoke_and_evaluate(genome)) for genome in genomes_to_evaluate]
         try:
-            for _ in range(2 * len(genomes_to_evaluate)):
+            for _ in range(2 * len(tasks)):
                 operation = await operations.get()
                 if isinstance(operation, BaseException):
                     raise operation

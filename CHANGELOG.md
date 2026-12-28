@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result and fitness. The default remains `False`.
 - Configurable replacement policies: generational replacement (the default),
   elitist replacement, and μ+λ truncation replacement.
+- `EvaluationPolicy`, `FullEvaluation` and `ReuseEvaluation` for scheduling
+  both evaluation phases through `Engine`, `ExperimentBuilder` or `Population`.
 - **Database Explorer analytics charts.** Added an `Inspector` / `Analytics` mode
   toggle and five interactive, dependency-free SVG charts (`Fitness Convergence`,
   `Token Usage`, `Phase Duration`, `Population Distribution`, and
@@ -22,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Analytics ZIP export.** Added an `Export ZIP` action in `Database Explorer`
   that downloads `<experiment_id>.zip` with standalone `.svg` files (`svg/`) and
   `.csv` datasets (`csv/`) for all five analytics charts directly in the browser.
+
+### Fixed
+
+- Reuse now requires a stored invocation and its fitness. Resampling invalidates
+  the old score, and copied offspring no longer inherit a parent's result.
 
 ### Changed
 

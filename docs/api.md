@@ -30,6 +30,8 @@ the compatibility promise.
 
 ## Policies and Criteria
 
+::: genai_opt.optimizer_engine.evaluation_policy.evaluation_policy
+
 ::: genai_opt.optimizer_engine.convergence_criterion.convergence_criterion
 
 ::: genai_opt.optimizer_engine.mutation_policy.mutation_policy

@@ -7,6 +7,7 @@ from typing import Any, Generic, Self
 
 from genai_opt.optimizer_engine.checkpointer import Checkpointer, NullCheckpointer
 from genai_opt.optimizer_engine.engine_state import EngineState, IterationPhase
+from genai_opt.optimizer_engine.evaluation_policy.evaluation_policy import EvaluationPolicy, _EvaluationConfig
 from genai_opt.optimizer_engine.experiment_controller import ExperimentController, NullExperimentController
 from genai_opt.optimizer_engine.iteration_metadata import IterationMetadata
 from genai_opt.optimizer_engine.operation import Operation
@@ -19,7 +20,7 @@ from genai_opt.optimizer_engine.utils.types import Types as T
 from genai_opt.optimizer_engine.utils.typevars import Inv, P
 
 
-class Engine(Generic[P, Inv]):
+class Engine(_EvaluationConfig, Generic[P, Inv]):
     """Runs a population through evolutionary iterations until it converges.
 
     Each iteration is split into the five phases of
@@ -51,6 +52,9 @@ class Engine(Generic[P, Inv]):
         replacement_policy: Chooses survivors from the current and offspring
             populations. Defaults to generational replacement, preserving the
             existing behavior of keeping only offspring.
+        evaluation_policy: Plans work in both evaluation phases. Defaults to
+            ``FullEvaluation()`` or ``ReuseEvaluation()`` according to the flag.
+            Only ``ReuseEvaluation`` is compatible with ``reuse_evaluations=True``.
     """
 
     def __init__(
@@ -63,7 +67,9 @@ class Engine(Generic[P, Inv]):
         experiment_controller: ExperimentController | None = None,
         reuse_evaluations: bool = False,
         replacement_policy: T.ReplacementPolicy | None = None,
+        evaluation_policy: EvaluationPolicy | None = None,
     ):
+        super().__init__(evaluation_policy, reuse_evaluations)
         self._state = EngineState(population=population)
 
         self.reproduction_policy = reproduction_policy
@@ -71,7 +77,6 @@ class Engine(Generic[P, Inv]):
         self.mutation_policy = mutation_policy
         self.checkpointer = checkpointer or NullCheckpointer()
         self.experiment_controller = experiment_controller or NullExperimentController()
-        self.reuse_evaluations = reuse_evaluations
         self.replacement_policy = replacement_policy if replacement_policy is not None else generational_replacement()
         self._launch_ui = False
 
@@ -127,7 +132,7 @@ class Engine(Generic[P, Inv]):
         phase: IterationPhase,
     ) -> list[Operation]:
         operations: list[Operation] = []
-        async for operation in population.evaluate_population_stream(skip_evaluated=self.reuse_evaluations):
+        async for operation in population.evaluate_population_stream(evaluation_policy=self.evaluation_policy):
             operations.append(operation)
             await self.experiment_controller.control_operation(self.iteration, phase, operation)
         return operations

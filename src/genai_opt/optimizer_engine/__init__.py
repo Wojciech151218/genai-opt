@@ -17,6 +17,7 @@ from genai_opt.optimizer_engine.convergence_criterion import (
 )
 from genai_opt.optimizer_engine.engine import Engine
 from genai_opt.optimizer_engine.engine_state import EngineState, IterationPhase
+from genai_opt.optimizer_engine.evaluation_policy import EvaluationPolicy, FullEvaluation, ReuseEvaluation
 from genai_opt.optimizer_engine.experiment_builder import ExperimentBuilder
 from genai_opt.optimizer_engine.experiment_controller import (
     ExperimentController,
@@ -54,9 +55,11 @@ __all__ = [
     "Checkpointer",
     "Engine",
     "EngineState",
+    "EvaluationPolicy",
     "ExperimentBuilder",
     "ExperimentController",
     "FilesystemCheckpointer",
+    "FullEvaluation",
     "Genome",
     "IterationMetadata",
     "IterationPhase",
@@ -68,6 +71,7 @@ __all__ = [
     "Population",
     "ReplacementPolicy",
     "ReproductionPolicy",
+    "ReuseEvaluation",
     "SqliteCheckpointer",
     "TerminalController",
     "TerminalLoggerMetricsCollector",

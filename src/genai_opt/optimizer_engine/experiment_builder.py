@@ -6,6 +6,7 @@ from typing import Generic, Self
 
 from genai_opt.optimizer_engine.checkpointer import Checkpointer, NullCheckpointer
 from genai_opt.optimizer_engine.engine import Engine
+from genai_opt.optimizer_engine.evaluation_policy.evaluation_policy import EvaluationPolicy, _EvaluationConfig
 from genai_opt.optimizer_engine.experiment_controller import ExperimentController, NullExperimentController
 from genai_opt.optimizer_engine.replacement_policy import generational_replacement
 from genai_opt.optimizer_engine.reproduction_policy.reproduction_policy import (
@@ -15,7 +16,7 @@ from genai_opt.optimizer_engine.utils.types import Types as T
 from genai_opt.optimizer_engine.utils.typevars import Inv, P
 
 
-class ExperimentBuilder(Generic[P, Inv]):
+class ExperimentBuilder(_EvaluationConfig, Generic[P, Inv]):
     """Collects an experiment's configuration and builds the engine from it.
 
     The difference from constructing an :class:`~genai_opt.optimizer_engine.engine.Engine`
@@ -39,6 +40,8 @@ class ExperimentBuilder(Generic[P, Inv]):
             both a stored invocation result and fitness. Defaults to ``False``.
         replacement_policy: Chooses survivors from the current and offspring
             populations. Defaults to generational replacement.
+        evaluation_policy: Selects candidates in both evaluation phases. When
+            ``reuse_evaluations=True``, only ``ReuseEvaluation`` is compatible.
     """
 
     def __init__(
@@ -51,14 +54,15 @@ class ExperimentBuilder(Generic[P, Inv]):
         experiment_controller: ExperimentController | None = None,
         reuse_evaluations: bool = False,
         replacement_policy: T.ReplacementPolicy | None = None,
+        evaluation_policy: EvaluationPolicy | None = None,
     ):
+        super().__init__(evaluation_policy, reuse_evaluations)
         self.inital_population_strategy = inital_population_strategy
         self.convergence_criterion = convergence_criterion
         self.mutation_policy = mutation_policy
         self.reproduction_policy = reproduction_policy
         self.checkpointer = checkpointer or NullCheckpointer()
         self.experiment_controller = experiment_controller or NullExperimentController()
-        self.reuse_evaluations = reuse_evaluations
         self.replacement_policy = replacement_policy if replacement_policy is not None else generational_replacement()
         self._launch_ui = False
 
@@ -83,8 +87,8 @@ class ExperimentBuilder(Generic[P, Inv]):
             self.reproduction_policy,
             self.checkpointer,
             self.experiment_controller,
-            self.reuse_evaluations,
-            self.replacement_policy,
+            replacement_policy=self.replacement_policy,
+            evaluation_policy=self.evaluation_policy,
         )
         if self._launch_ui:
             engine.start_dashboard()

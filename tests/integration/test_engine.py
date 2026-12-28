@@ -1,7 +1,10 @@
 import asyncio
+from collections import Counter
 
+import pytest
 from experiments.float_genome import FloatGenome
 
+from genai_opt.optimizer_engine import ExperimentBuilder, FullEvaluation, ReuseEvaluation
 from genai_opt.optimizer_engine.checkpointer import FilesystemCheckpointer
 from genai_opt.optimizer_engine.convergence_criterion.convergence_criterion import (
     iteration_limited_convergence,
@@ -64,6 +67,95 @@ def test_experiment_convergence():
     engine.run()
 
     assert engine.iteration == 3, f"Expected 3 iterations, got {engine.iteration}"
+
+
+@pytest.mark.parametrize(
+    ("reuse", "policy", "pairs"),
+    [
+        (False, None, 48),
+        (True, None, 32),
+        (False, FullEvaluation(), 48),
+        (False, ReuseEvaluation(), 32),
+        (True, ReuseEvaluation(), 32),
+    ],
+)
+def test_three_generations_report_only_scheduled_operations(reuse, policy, pairs):
+    class Recorder(NullExperimentController):
+        def __init__(self):
+            super().__init__()
+            self.phases = []
+            self.counts = Counter()
+
+        async def control_iteration(self, iteration_metadata):
+            self.phases.append(iteration_metadata.phase)
+
+        async def control_operation(self, iteration, phase, operation):
+            self.counts[operation.kind] += 1
+
+    recorder = Recorder()
+    # Keep the legacy positional arguments through replacement_policy.
+    builder = ExperimentBuilder(
+        lambda: Population([FloatGenome(float(i)) for i in range(8)]),
+        iteration_limited_convergence(3),
+        random_mutation(1.0),
+        ReproductionPolicy(generational_reproduction(8), tournament_selection),
+        None,
+        recorder,
+        reuse,
+        elitist_replacement(1),
+        evaluation_policy=policy,
+    )
+    result = builder.build().run()
+    assert recorder.phases == list(IterationPhase) * 3
+    assert recorder.counts == {"invoke": pairs, "evaluate": pairs, "crossover": 24, "mutation": 24}
+    assert all(g.has_complete_evaluation for g in result.population)
+
+
+def test_custom_policy_plans_both_phases_and_legacy_engine_slots_still_work():
+    class RecordingPolicy:
+        def __init__(self):
+            self.batches = []
+
+        def plan(self, genomes):
+            self.batches.append(tuple(genomes))
+            return genomes
+
+    parents = Population([FloatGenome(10.0), FloatGenome(20.0)])
+    policy = RecordingPolicy()
+    engine = Engine(
+        parents,
+        iteration_limited_convergence(1),
+        random_mutation(0.0),
+        ReproductionPolicy(generational_reproduction(2), tournament_selection),
+        None,
+        None,
+        False,
+        None,
+        evaluation_policy=policy,
+    )
+    children = engine.run()
+    assert policy.batches == [tuple(parents.population), tuple(children.population)]
+
+
+def test_legacy_flag_and_policy_remain_in_sync_when_reconfigured():
+    engine = _build_test_engine()
+    engine.reuse_evaluations = True
+    assert isinstance(engine.evaluation_policy, ReuseEvaluation)
+    engine.evaluation_policy = FullEvaluation()
+    assert not engine.reuse_evaluations
+
+
+@pytest.mark.parametrize("constructor", [Engine, ExperimentBuilder])
+def test_reuse_flag_rejects_conflicting_policy_before_running(constructor):
+    with pytest.raises(ValueError, match="reuse_evaluations=True"):
+        constructor(
+            Population() if constructor is Engine else Population,
+            iteration_limited_convergence(1),
+            random_mutation(0.0),
+            ReproductionPolicy(generational_reproduction(2), tournament_selection),
+            reuse_evaluations=True,
+            evaluation_policy=FullEvaluation(),
+        )
 
 
 def test_engine_reuses_offspring_evaluations_at_next_iteration():

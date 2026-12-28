@@ -7,11 +7,11 @@ and executes exactly one per call to `Engine.step()`.
 
 | Order | Phase | What happens |
 |-------|-------|--------------|
-| 1 | `EVALUATE_POPULATION` | Every genome in the current generation is invoked and scored. |
+| 1 | `EVALUATE_POPULATION` | Invoke and score the current genomes selected by the evaluation policy. |
 | 2 | `REPRODUCE` | Parents are selected and crossed over into an offspring generation. |
 | 3 | `MUTATE` | The mutation policy is applied to those offspring. |
-| 4 | `EVALUATE_OFFSPRING` | The offspring are invoked and scored. |
-| 5 | `REPLACE` | Offspring become the current generation and the iteration counter advances. |
+| 4 | `EVALUATE_OFFSPRING` | Apply the same evaluation policy to the offspring. |
+| 5 | `REPLACE` | The replacement policy chooses survivors and the iteration counter advances. |
 
 The phase stored in the engine's state is always the *next* one to execute, which
 is what makes a checkpoint safe to resume without repeating completed work.
@@ -40,26 +40,42 @@ Driving `step()` directly is also how you interleave the engine with your own
 work: it returns the metadata for the phase that just ran, so you can inspect
 fitness, token usage and cost after each one and stop early on your own terms.
 
-## Reusing stored evaluations
+## Choosing an evaluation policy
 
-By default, the engine invokes and evaluates every genome during
-`EVALUATE_POPULATION`, even if that genome already has a fitness from the
-previous `EVALUATE_OFFSPRING` phase. Set `reuse_evaluations=True` on
-`ExperimentBuilder` or `Engine` to skip genomes that already have both a stored
-invocation result and fitness:
+`Engine` and `ExperimentBuilder` accept `evaluation_policy=`. The default,
+`FullEvaluation()`, samples every genome in both evaluation phases. With
+`ReuseEvaluation()`, a genome needs both the stored invocation and its fitness
+to skip work. A score of zero counts. A new invocation invalidates the previous
+score, and children start without their parents' results.
 
 ```python
 from experiments.simple_experiment import build_simple_experiment
+from genai_opt.optimizer_engine import ReuseEvaluation
 
-engine = build_simple_experiment(reuse_evaluations=True).build()
+builder = build_simple_experiment(population_size=8, iterations=3)
+builder.evaluation_policy = ReuseEvaluation()
+engine = builder.build()
 ```
 
-This can save model calls when evaluation is expensive. It also means the engine
-keeps the existing fitness instead of sampling a fresh invocation and score.
-That tradeoff matters when model outputs or an LLM judge are stochastic. The
-option defaults to `False`, preserving the existing behavior. Newly created
-offspring have no stored result and are always evaluated. Reuse the score only
-when the task and evaluation setup have not changed since that score was produced.
+For eight new children per iteration, this schedules 8 initial evaluations and
+3 × 8 offspring evaluations instead of 3 × (8 + 8). These are **32 versus 48
+invoke/evaluate pairs**, not API call counts. For example, a local validator
+may reject a response before a judge is called.
+
+`reuse_evaluations=True` remains shorthand for `ReuseEvaluation()`. Passing it
+alongside a different policy raises `ValueError`. The two `Population` evaluation
+methods also accept `evaluation_policy=` and retain `skip_evaluated=True` as
+their shorthand. Skipped genomes emit no operations.
+
+Reuse keeps a single sample, which may be unusually good or bad for stochastic
+models. The caller must ensure the task, model and scoring setup are unchanged,
+including when resuming a checkpoint. Use full evaluation if they have changed.
+
+To implement `EvaluationPolicy`, provide `plan(genomes)` returning the subset
+to sample, without mutating the input. Include every genome missing a usable
+result. `Population` runs the plan concurrently and streams completed operations
+to the engine. The policy is called once per evaluation phase, even if it selects
+no work.
 
 ## Convergence is only checked between iterations
 

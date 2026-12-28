@@ -100,6 +100,46 @@ def test_population_skip_evaluated_handles_empty_work_set():
     assert genome.evaluation == 3.0
 
 
+def test_skip_evaluated_requires_both_invocation_and_fitness():
+    pop = _make_population(0.0, 12.0, 20.0)
+    complete, score_only, response_only = pop.population
+    complete._set_invocation(0.0)
+    complete._set_evaluation(0.0)
+    score_only._set_evaluation(1.0)
+    response_only._set_invocation(99.0)
+
+    operations = asyncio.run(pop.evaluate_population(skip_evaluated=True))
+
+    assert len(operations) == 4
+    assert complete.evaluation == 0.0
+    assert score_only.invocation == 12.0
+    assert score_only.evaluation == 62.0
+    assert response_only.invocation == 20.0
+    assert response_only.evaluation == 70.0
+
+
+def test_failed_rescore_cancels_pending_work_and_invalidates_old_fitness():
+    class FailingGenome(_RecordingGenome):
+        async def evaluate(self):
+            raise RuntimeError("judge failed")
+
+    async def run():
+        events = []
+        slow = _RecordingGenome("slow", events, asyncio.Event())
+        failing = FailingGenome("new", events)
+        failing._set_invocation("old")
+        failing._set_evaluation(5.0)
+        with pytest.raises(RuntimeError, match="judge failed"):
+            await Population([slow, failing]).evaluate_population()
+        assert events == ["invoke:slow", "invoke:new"]
+        assert not slow.has_evaluation
+        assert failing.invocation == "new"
+        assert not failing.has_evaluation
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(run())
+
+
 def test_population_evaluates_stored_genomes_by_default():
     events: list[str] = []
     genome = _RecordingGenome("same", events)
