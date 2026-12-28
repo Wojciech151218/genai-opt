@@ -48,6 +48,3 @@ The `fake` backend is a scripted, deterministic model whose replies depend on pr
 and sample number. Its tokens and dollars are **simulated** (`price_source` says so in every
 file) and only check the software. `estimate` is a conservative prediction, not a
 measurement: it assumes every response is judged and nothing is skipped.
-
-::: experiments.study.runner
-::: experiments.study.replay
