@@ -16,6 +16,14 @@ the compatibility promise.
 
 ::: genai_opt.optimizer_engine.engine_state
 
+::: genai_opt.optimizer_engine.history
+
+## Provider usage and budgets
+
+::: genai_opt.optimizer_engine.budget.manager
+
+::: genai_opt.optimizer_engine.budget.pricing
+
 ## Candidates
 
 ::: genai_opt.optimizer_engine.genome.Genome

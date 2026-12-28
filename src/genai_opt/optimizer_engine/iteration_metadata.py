@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Generic
+from typing import TYPE_CHECKING, Any, Generic
 
+from genai_opt.optimizer_engine.budget import ProviderCall, UsageSummary
 from genai_opt.optimizer_engine.engine_state import IterationPhase
 from genai_opt.optimizer_engine.operation import Operation, OperationKind
 from genai_opt.optimizer_engine.utils.typevars import Inv, P
@@ -26,6 +27,10 @@ class PhenotypeState(Generic[P, Inv]):
     phenotype: P
     fitness: float | None = None
     invocation: Inv | None = None
+    genome_id: str | None = None
+    parent_ids: list[str] = field(default_factory=list)
+    operator_name: str = "seed"
+    generation_created: int = 0
 
 
 @dataclass
@@ -47,15 +52,44 @@ class IterationMetadata(Generic[P, Inv]):
     phase: IterationPhase | None = None
     phenotype_states: list[PhenotypeState[P, Inv]] = field(default_factory=list)
     operations: list[Operation] = field(default_factory=list)
+    provider_calls: list[ProviderCall] = field(default_factory=list)
+    wall_clock_seconds: float = 0.0
+    reused_count: int = 0
+    interrupted_count: int = 0
+    local_count: int = 0
+    complete_count: int = 0
+    stop_reason: str | None = None
+
+    @property
+    def usage(self) -> UsageSummary:
+        """Measured provider totals, including attempts that failed to parse."""
+        return UsageSummary.from_calls(self.provider_calls)
+
+    def report_fields(self) -> dict[str, Any]:
+        """Shared JSON fields for persisted and live phase reports."""
+        return {
+            "usage": self.usage.model_dump(mode="json"),
+            "wall_clock_seconds": self.wall_clock_seconds,
+            "reused_count": self.reused_count,
+            "interrupted_count": self.interrupted_count,
+            "local_count": self.local_count,
+            "complete_count": self.complete_count,
+            "stop_reason": self.stop_reason,
+        }
 
     @property
     def total_tokens(self) -> int:
         """Tokens used by this phase's model calls."""
+        if self.provider_calls:
+            usage = self.usage
+            return usage.tokens_in + usage.tokens_out
         return sum(operation.tokens for operation in self.operations)
 
     @property
     def total_cost(self) -> float:
         """Cost of this phase, counting only operations that reported one."""
+        if self.provider_calls:
+            return float(self.usage.cost_usd)
         return sum(operation.cost for operation in self.operations)
 
     @property
@@ -111,6 +145,10 @@ class IterationMetadata(Generic[P, Inv]):
             phenotype_states.append(
                 PhenotypeState(
                     phenotype=genome.phenotype,
+                    genome_id=genome.genome_id,
+                    parent_ids=genome.parent_ids,
+                    operator_name=genome.operator_name,
+                    generation_created=genome.generation_created,
                     fitness=fitness,
                     invocation=invocation,
                 )

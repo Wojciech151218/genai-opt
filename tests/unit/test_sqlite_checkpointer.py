@@ -162,7 +162,7 @@ def test_sqlite_checkpointer_history_queries(tmp_path: Path) -> None:
     detail = exp_a.get_checkpoint(checkpoints[0].id)
     assert detail is not None
     assert len(detail.population) == 2
-    assert detail.population[0].id == "genome_1"
+    assert detail.population[0].id == g1.genome_id
     assert detail.population[0].phenotype == 48.0
     assert detail.population[0].fitness == 98.0
     assert detail.operations[0].model_name == "gpt-4o-mini"

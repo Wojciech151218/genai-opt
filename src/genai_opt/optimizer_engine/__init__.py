@@ -6,6 +6,16 @@ reproduction policy into an :class:`Engine`, optionally alongside a replacement
 policy, :class:`Checkpointer` and :class:`ExperimentController`.
 """
 
+from genai_opt.optimizer_engine.budget import (
+    BudgetExceeded,
+    BudgetLimits,
+    BudgetManager,
+    ExperimentBudget,
+    ModelPrice,
+    PriceBook,
+    ProviderCall,
+    UsageSummary,
+)
 from genai_opt.optimizer_engine.checkpointer import (
     Checkpointer,
     FilesystemCheckpointer,
@@ -28,6 +38,7 @@ from genai_opt.optimizer_engine.experiment_controller import (
     create_key_reader,
 )
 from genai_opt.optimizer_engine.genome import Genome
+from genai_opt.optimizer_engine.history import EvaluationContext, EvaluationStats, RunProgress, Trial, experiment_random
 from genai_opt.optimizer_engine.initial_population import (
     cycle_seeds_initial_population,
     cycle_seeds_initial_population_strategy,
@@ -52,10 +63,16 @@ from genai_opt.optimizer_engine.reproduction_policy import (
 )
 
 __all__ = [
+    "BudgetExceeded",
+    "BudgetLimits",
+    "BudgetManager",
     "Checkpointer",
     "Engine",
     "EngineState",
+    "EvaluationContext",
     "EvaluationPolicy",
+    "EvaluationStats",
+    "ExperimentBudget",
     "ExperimentBuilder",
     "ExperimentController",
     "FilesystemCheckpointer",
@@ -65,21 +82,28 @@ __all__ = [
     "IterationPhase",
     "KeyReader",
     "LLMMetadata",
+    "ModelPrice",
     "NullCheckpointer",
     "NullExperimentController",
     "Operation",
     "Population",
+    "PriceBook",
+    "ProviderCall",
     "ReplacementPolicy",
     "ReproductionPolicy",
     "ReuseEvaluation",
+    "RunProgress",
     "SqliteCheckpointer",
     "TerminalController",
     "TerminalLoggerMetricsCollector",
+    "Trial",
+    "UsageSummary",
     "WebSocketExperimentController",
     "create_key_reader",
     "cycle_seeds_initial_population",
     "cycle_seeds_initial_population_strategy",
     "elitist_replacement",
+    "experiment_random",
     "generational_replacement",
     "generational_reproduction",
     "iteration_limited_convergence",

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Generic, Self
 
+from genai_opt.optimizer_engine.budget import ExperimentBudget, PriceBook
 from genai_opt.optimizer_engine.checkpointer import Checkpointer, NullCheckpointer
 from genai_opt.optimizer_engine.engine import Engine
 from genai_opt.optimizer_engine.evaluation_policy.evaluation_policy import EvaluationPolicy, _EvaluationConfig
 from genai_opt.optimizer_engine.experiment_controller import ExperimentController, NullExperimentController
+from genai_opt.optimizer_engine.history import EvaluationContext
 from genai_opt.optimizer_engine.replacement_policy import generational_replacement
 from genai_opt.optimizer_engine.reproduction_policy.reproduction_policy import (
     ReproductionPolicy,
@@ -42,6 +44,9 @@ class ExperimentBuilder(_EvaluationConfig, Generic[P, Inv]):
             populations. Defaults to generational replacement.
         evaluation_policy: Selects candidates in both evaluation phases. When
             ``reuse_evaluations=True``, only ``ReuseEvaluation`` is compatible.
+        evaluation_context: Identifies the task and compatible scoring settings.
+        budget: Optional limits on managed calls for each built experiment.
+        prices: Model rates used for accounting and hard monetary limits.
     """
 
     def __init__(
@@ -55,8 +60,14 @@ class ExperimentBuilder(_EvaluationConfig, Generic[P, Inv]):
         reuse_evaluations: bool = False,
         replacement_policy: T.ReplacementPolicy | None = None,
         evaluation_policy: EvaluationPolicy | None = None,
+        evaluation_context: EvaluationContext | None = None,
+        budget: ExperimentBudget | None = None,
+        prices: PriceBook | None = None,
     ):
         super().__init__(evaluation_policy, reuse_evaluations)
+        self.evaluation_context = evaluation_context
+        self.budget = budget
+        self.prices = prices
         self.inital_population_strategy = inital_population_strategy
         self.convergence_criterion = convergence_criterion
         self.mutation_policy = mutation_policy
@@ -89,6 +100,9 @@ class ExperimentBuilder(_EvaluationConfig, Generic[P, Inv]):
             self.experiment_controller,
             replacement_policy=self.replacement_policy,
             evaluation_policy=self.evaluation_policy,
+            evaluation_context=self.evaluation_context,
+            budget=self.budget,
+            prices=self.prices,
         )
         if self._launch_ui:
             engine.start_dashboard()

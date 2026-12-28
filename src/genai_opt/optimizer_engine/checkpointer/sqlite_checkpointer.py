@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from genai_opt.optimizer_engine.budget import ProviderCall, UsageSummary
 from genai_opt.optimizer_engine.checkpointer.checkpointer import Checkpointer
 from genai_opt.optimizer_engine.engine_state import EngineState, IterationPhase
 from genai_opt.optimizer_engine.genome import Genome
+from genai_opt.optimizer_engine.history import EvaluationContext, RunProgress
 from genai_opt.optimizer_engine.iteration_metadata import IterationMetadata
 from genai_opt.optimizer_engine.operation import Operation
 from genai_opt.optimizer_engine.population import Population
@@ -36,7 +39,18 @@ class OperationRecord(BaseModel):
     tokens_out: int | None = None
 
 
-class IterationMetadataRecord(BaseModel):
+class PhaseReport(BaseModel):
+    usage: UsageSummary | None = None
+    wall_clock_seconds: float | None = None
+    reused_count: int = 0
+    interrupted_count: int = 0
+    local_count: int = 0
+    complete_count: int = 0
+    stop_reason: str | None = None
+
+
+class IterationMetadataRecord(PhaseReport):
+    provider_calls: list[ProviderCall] = Field(default_factory=list)
     iteration: int
     phase: str | None
     population_size: int
@@ -50,6 +64,7 @@ class IterationMetadataRecord(BaseModel):
 
 
 class CheckpointPayloadRecord(BaseModel):
+    progress: RunProgress = Field(default_factory=RunProgress)
     iteration: int
     phase: str
     population: list[dict[str, Any]]
@@ -58,6 +73,9 @@ class CheckpointPayloadRecord(BaseModel):
 
 class GenomeSnapshotRecord(BaseModel):
     id: str
+    parent_ids: list[str] = Field(default_factory=list)
+    operator_name: str = "seed"
+    generation_created: int = 0
     genome_type: str | None = None
     phenotype: Any
     fitness: float | None = None
@@ -65,6 +83,11 @@ class GenomeSnapshotRecord(BaseModel):
 
 
 class ExperimentSummaryRecord(BaseModel):
+    usage_complete: bool = True
+    cost_complete: bool = True
+    provider_call_count: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
     experiment_id: str
     checkpoint_count: int
     latest_iteration: int
@@ -75,7 +98,7 @@ class ExperimentSummaryRecord(BaseModel):
     last_updated: str
 
 
-class CheckpointSummaryRecord(BaseModel):
+class CheckpointSummaryRecord(PhaseReport):
     id: int
     experiment_id: str
     iteration: int
@@ -93,6 +116,7 @@ class CheckpointSummaryRecord(BaseModel):
 
 
 class CheckpointDetailRecord(CheckpointSummaryRecord):
+    provider_calls: list[ProviderCall] = Field(default_factory=list)
     population: list[GenomeSnapshotRecord]
     offspring_population: list[GenomeSnapshotRecord] | None = None
     operations: list[OperationRecord]
@@ -111,10 +135,11 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
         experiment_id: str = "default",
         *,
         genome: Genome[P, Inv] | None = None,
+        restore_context: dict[str, Any] | None = None,
     ):
         self.db_path = str(db_path)
         self.experiment_id = experiment_id
-        self._restore_context: dict[str, Any] = {}
+        self._restore_context = dict(restore_context or {})
         if genome is not None:
             for attr in _RESTORE_ATTRS:
                 value = getattr(genome, f"_{attr}", None)
@@ -125,7 +150,7 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
     def _init_db(self) -> None:
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS checkpoints (
@@ -147,6 +172,7 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
         iteration_metadata: IterationMetadata[P, Inv],
     ) -> None:
         payload_record = CheckpointPayloadRecord(
+            progress=state.progress,
             iteration=state.iteration,
             phase=state.phase.value,
             population=state.population.to_json(),
@@ -156,7 +182,7 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
         )
         meta_record = self._metadata_to_record(iteration_metadata)
 
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             conn.execute(
                 """
                 INSERT INTO checkpoints (experiment_id, iteration, phase, payload, metadata)
@@ -172,8 +198,8 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
             )
             conn.commit()
 
-    def load(self, **context: Any) -> EngineState[P, Inv] | None:
-        with sqlite3.connect(self.db_path) as conn:
+    def _latest(self) -> CheckpointPayloadRecord | None:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             cursor = conn.execute(
                 """
                 SELECT payload FROM checkpoints
@@ -187,23 +213,34 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
         if row is None:
             return None
 
-        payload_record = CheckpointPayloadRecord.model_validate_json(row[0])
+        return CheckpointPayloadRecord.model_validate_json(row[0])
+
+    def saved_context(self) -> EvaluationContext | None:
+        """Read the task before restoring non-serializable callbacks."""
+        payload = self._latest()
+        return payload.progress.context if payload else None
+
+    def load(self, **context: Any) -> EngineState[P, Inv] | None:
+        payload_record = self._latest()
+        if payload_record is None:
+            return None
 
         restore_context = {**self._restore_context, **context}
-        population = Population.from_json(payload_record.population, **restore_context)
+        population: Population[P, Inv] = Population.from_json(payload_record.population, **restore_context)
 
         try:
             phase = IterationPhase(payload_record.phase)
         except ValueError as error:
             raise ValueError(f"Unrecognized checkpoint phase in DB {self.db_path}: {payload_record.phase!r}") from error
 
-        offspring_population = (
+        offspring_population: Population[P, Inv] | None = (
             Population.from_json(payload_record.offspring_population, **restore_context)
             if payload_record.offspring_population is not None
             else None
         )
 
         return EngineState(
+            progress=payload_record.progress,
             population=population,
             iteration=payload_record.iteration,
             phase=phase,
@@ -212,7 +249,7 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
 
     def list_experiments(self) -> list[ExperimentSummaryRecord]:
         """Return summary statistics for every experiment stored in this database."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             rows = conn.execute(
                 """
                 SELECT experiment_id, iteration, phase, metadata, timestamp
@@ -235,6 +272,11 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
                     "best_fitness": None,
                     "total_tokens": 0,
                     "total_cost": 0.0,
+                    "provider_call_count": 0,
+                    "usage_complete": True,
+                    "cost_complete": True,
+                    "tokens_in": 0,
+                    "tokens_out": 0,
                     "last_updated": timestamp,
                 }
                 grouped[exp_id] = entry
@@ -244,6 +286,12 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
             entry["latest_phase"] = completed_phase
             entry["total_tokens"] += meta.total_tokens
             entry["total_cost"] += meta.total_cost
+            if meta.usage is not None:
+                entry["provider_call_count"] += meta.usage.calls
+                entry["tokens_in"] += meta.usage.tokens_in
+                entry["tokens_out"] += meta.usage.tokens_out
+            entry["usage_complete"] &= meta.usage is not None and meta.usage.usage_complete
+            entry["cost_complete"] &= meta.usage is not None and meta.usage.cost_complete
             entry["last_updated"] = timestamp
             if meta.best_fitness is not None and (
                 entry["best_fitness"] is None or meta.best_fitness > entry["best_fitness"]
@@ -255,7 +303,7 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
     def list_checkpoints(self, experiment_id: str | None = None) -> list[CheckpointSummaryRecord]:
         """Return ordered checkpoint summaries for a given experiment."""
         target_experiment_id = experiment_id if experiment_id is not None else self.experiment_id
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             rows = conn.execute(
                 """
                 SELECT id, experiment_id, iteration, phase, metadata, timestamp
@@ -271,6 +319,7 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
             meta = IterationMetadataRecord.model_validate_json(raw_metadata)
             summaries.append(
                 CheckpointSummaryRecord(
+                    **meta.model_dump(include=set(PhaseReport.model_fields)),
                     id=checkpoint_id,
                     experiment_id=exp_id,
                     iteration=meta.iteration if meta.phase is not None else row_iteration,
@@ -291,7 +340,7 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
 
     def get_checkpoint(self, checkpoint_id: int) -> CheckpointDetailRecord | None:
         """Return the full population snapshot and operation log for a specific checkpoint."""
-        with sqlite3.connect(self.db_path) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             row = conn.execute(
                 """
                 SELECT id, experiment_id, iteration, phase, payload, metadata, timestamp
@@ -316,6 +365,8 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
         )
 
         return CheckpointDetailRecord(
+            **meta.model_dump(include=set(PhaseReport.model_fields)),
+            provider_calls=meta.provider_calls,
             id=cp_id,
             experiment_id=exp_id,
             iteration=meta.iteration if meta.phase is not None else row_iteration,
@@ -344,7 +395,10 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
             phenotype = {"system_prompt": raw["system_prompt"]}
 
         return GenomeSnapshotRecord(
-            id=f"genome_{idx + 1}",
+            id=raw.get("genome_id", f"genome_{idx + 1}"),
+            parent_ids=raw.get("parent_ids", []),
+            operator_name=raw.get("operator_name", "seed"),
+            generation_created=raw.get("generation_created", 0),
             genome_type=raw.get("genome_type"),
             phenotype=phenotype,
             fitness=raw.get("evaluation"),
@@ -354,6 +408,8 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
     def _metadata_to_record(self, iteration_metadata: IterationMetadata[P, Inv]) -> IterationMetadataRecord:
         fitnesses = [state.fitness for state in iteration_metadata.phenotype_states if state.fitness is not None]
         return IterationMetadataRecord(
+            **iteration_metadata.report_fields(),
+            provider_calls=iteration_metadata.provider_calls,
             iteration=iteration_metadata.iteration,
             phase=iteration_metadata.phase.value if iteration_metadata.phase is not None else None,
             population_size=len(iteration_metadata.phenotype_states),

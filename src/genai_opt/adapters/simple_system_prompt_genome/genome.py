@@ -44,6 +44,12 @@ class SimpleSystemPromptGenome(Genome[SimpleSystemPromptPhenotype, InvSchema], G
         self._timed_mutate = timed_operation(mutate_function)
         self._timed_crossover = timed_operation(crossover_function)
 
+    def snapshot_phenotype(self) -> dict[str, Any]:
+        return {
+            "system_prompt": render_system_prompt(self.phenotype.system_prompt),
+            "llm_config": llm_to_config(self.phenotype.llm),
+        }
+
     def to_json(self) -> dict[str, Any]:
         return {
             **super().to_json(),

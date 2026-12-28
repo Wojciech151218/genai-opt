@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Generic, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 from uuid import UUID, uuid4
+
+if TYPE_CHECKING:
+    from genai_opt.optimizer_engine.budget.pricing import ProviderCall
 
 V = TypeVar("V")
 
@@ -18,8 +21,7 @@ class LLMMetadata:
 
     Attributes:
         model: Model that served the call, when the provider reports it.
-        cost: Cost in currency units. Nothing computes this automatically; set
-            it yourself if you want cost totals.
+        cost: Cost in USD, supplied directly or derived from the run's price book.
         time_seconds: How long the model call took.
         tokens_in: Prompt tokens.
         tokens_out: Completion tokens.
@@ -69,6 +71,8 @@ class LLMMetadata:
         model = response_metadata.get("model_name") or response_metadata.get("model")
 
         tokens_in, tokens_out = cls._extract_token_counts(message, response_metadata)
+        if not all(type(count) is int and count >= 0 for count in (tokens_in, tokens_out)):
+            raise ValueError("Invalid token usage")
         return cls(
             model=model,
             cost=cost,
@@ -80,21 +84,25 @@ class LLMMetadata:
     @staticmethod
     def _extract_token_counts(message: Any, response_metadata: dict) -> tuple[int, int]:
         usage_metadata = getattr(message, "usage_metadata", None)
-        if isinstance(usage_metadata, dict) and ("input_tokens" in usage_metadata or "output_tokens" in usage_metadata):
+        if isinstance(usage_metadata, dict) and all(
+            usage_metadata.get(k) is not None for k in ("input_tokens", "output_tokens")
+        ):
             return (
                 usage_metadata.get("input_tokens", 0) or 0,
                 usage_metadata.get("output_tokens", 0) or 0,
             )
 
         token_usage = response_metadata.get("token_usage")
-        if isinstance(token_usage, dict) and ("prompt_tokens" in token_usage or "completion_tokens" in token_usage):
+        if isinstance(token_usage, dict) and all(
+            token_usage.get(k) is not None for k in ("prompt_tokens", "completion_tokens")
+        ):
             return (
                 token_usage.get("prompt_tokens", 0) or 0,
                 token_usage.get("completion_tokens", 0) or 0,
             )
 
         usage = response_metadata.get("usage")
-        if isinstance(usage, dict) and ("input_tokens" in usage or "output_tokens" in usage):
+        if isinstance(usage, dict) and all(usage.get(k) is not None for k in ("input_tokens", "output_tokens")):
             return (
                 usage.get("input_tokens", 0) or 0,
                 usage.get("output_tokens", 0) or 0,
@@ -145,9 +153,12 @@ class Operation(Generic[V]):
         tokens_in: int | None = None,
         tokens_out: int | None = None,
         id: UUID | None = None,
+        diagnostics: dict[str, Any] | None = None,
     ):
         self.id: UUID = uuid4() if id is None else id
         self.kind: OperationKind = kind
+        self.diagnostics = diagnostics or {}
+        self.provider_calls: list[ProviderCall] = []
         self.value: V = value
         self.duration_seconds: float = duration_seconds
 
@@ -167,11 +178,15 @@ class Operation(Generic[V]):
     @property
     def tokens(self) -> int:
         """Total tokens used, or ``0`` for operations with no model call."""
+        if self.provider_calls:
+            return sum((c.tokens_in or 0) + (c.tokens_out or 0) for c in self.provider_calls)
         return self.llm_metadata.total_tokens if self.llm_metadata is not None else 0
 
     @property
     def cost(self) -> float:
         """Cost of this operation, or ``0.0`` when none was recorded."""
+        if self.provider_calls:
+            return float(sum(c.cost_usd or 0 for c in self.provider_calls))
         if self.llm_metadata is None or self.llm_metadata.cost is None:
             return 0.0
         return self.llm_metadata.cost

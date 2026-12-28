@@ -62,6 +62,8 @@ class FakeChatModel(BaseChatModel):
     """
 
     model: str = "fake-model"
+    max_retries: int = 0
+    max_tokens: int = 10
     temperature: float = 0.0
     replies: dict[Any, Any] = Field(default_factory=dict)
     parsing_error: Any = None

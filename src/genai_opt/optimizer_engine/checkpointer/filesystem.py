@@ -8,6 +8,7 @@ from typing import Any
 
 from genai_opt.optimizer_engine.checkpointer.checkpointer import Checkpointer
 from genai_opt.optimizer_engine.engine_state import EngineState, IterationPhase
+from genai_opt.optimizer_engine.history import EvaluationContext, RunProgress
 from genai_opt.optimizer_engine.iteration_metadata import IterationMetadata
 from genai_opt.optimizer_engine.operation import Operation
 from genai_opt.optimizer_engine.population import Population
@@ -58,6 +59,7 @@ class FilesystemCheckpointer(Checkpointer[P, Inv]):
         self.directory.mkdir(parents=True, exist_ok=True)
 
         payload = {
+            "progress": state.progress.model_dump(mode="json"),
             "iteration": state.iteration,
             "phase": state.phase.value,
             "population": state.population.to_json(),
@@ -76,6 +78,13 @@ class FilesystemCheckpointer(Checkpointer[P, Inv]):
         with temp_metadata.open("w", encoding="utf-8") as handle:
             json.dump(meta, handle, indent=2)
         temp_metadata.replace(self._metadata_path)
+
+    def saved_context(self) -> EvaluationContext | None:
+        """Read the original task before recreating any model callbacks."""
+        if not self._checkpoint_path.exists():
+            return None
+        data = json.loads(self._checkpoint_path.read_text(encoding="utf-8"))
+        return RunProgress.model_validate(data["progress"]).context if "progress" in data else None
 
     def load(self, **context: Any) -> EngineState[P, Inv] | None:
         """Read the checkpoint from disk, if one exists.
@@ -123,6 +132,7 @@ class FilesystemCheckpointer(Checkpointer[P, Inv]):
             Population.from_json(offspring_data, **restore_context) if offspring_data is not None else None
         )
         return EngineState(
+            progress=RunProgress.model_validate(payload["progress"]) if "progress" in payload else RunProgress(),
             population=population,
             iteration=iteration,
             phase=phase,
@@ -132,6 +142,8 @@ class FilesystemCheckpointer(Checkpointer[P, Inv]):
     def _metadata_to_dict(self, iteration_metadata: IterationMetadata[P, Inv]) -> dict[str, Any]:
         fitnesses = [state.fitness for state in iteration_metadata.phenotype_states if state.fitness is not None]
         return {
+            **iteration_metadata.report_fields(),
+            "provider_calls": [c.model_dump(mode="json") for c in iteration_metadata.provider_calls],
             "iteration": iteration_metadata.iteration,
             "phase": iteration_metadata.phase.value if iteration_metadata.phase is not None else None,
             "population_size": len(iteration_metadata.phenotype_states),

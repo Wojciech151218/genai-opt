@@ -5,6 +5,7 @@ from random import uniform
 
 from experiments.float_genome import FloatGenome
 from genai_opt.optimizer_engine import (
+    EvaluationContext,
     ExperimentBuilder,
     Population,
     ReproductionPolicy,
@@ -49,6 +50,7 @@ def build_simple_experiment(
         SqliteCheckpointer(db_path=checkpoint_db, experiment_id=experiment_id) if checkpoint_db is not None else None
     )
     return ExperimentBuilder(
+        evaluation_context=EvaluationContext(task_id="float", task_text=str(float(target))),
         inital_population_strategy=lambda: create_initial_population(
             target=target,
             population_size=population_size,

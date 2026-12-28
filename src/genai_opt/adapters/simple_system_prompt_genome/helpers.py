@@ -83,7 +83,7 @@ def extract_parsed(result: Any) -> Any:
 
 def llm_to_config(llm: BaseChatModel) -> dict[str, Any]:
     config: dict[str, Any] = {}
-    for key in ("model", "model_name", "temperature", "model_provider", "max_tokens"):
+    for key in ("model", "model_name", "temperature", "model_provider", "max_tokens", "max_retries"):
         value = getattr(llm, key, None)
         if value is not None:
             config[key] = value
@@ -98,7 +98,9 @@ def llm_from_config(config: dict[str, Any], *, api_key: str | None = None) -> Ba
     model = config.get("model") or config.get("model_name")
     if model is None:
         raise ValueError("LLM config must include 'model' or 'model_name'")
-    kwargs = {key: config[key] for key in ("temperature", "model_provider", "max_tokens") if key in config}
+    kwargs: dict[str, Any] = {
+        key: config[key] for key in ("temperature", "model_provider", "max_tokens", "max_retries") if key in config
+    }
     if api_key is not None:
         kwargs["api_key"] = api_key
     return init_chat_model(model, **kwargs)
