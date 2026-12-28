@@ -473,9 +473,17 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         Raises:
             BudgetExceeded: If no complete population exists at the budget stop.
         """
-        return asyncio.run(self._run_async())
+        return asyncio.run(self.run_async())
 
-    async def _run_async(self) -> Population[P, Inv]:
+    async def run_async(self) -> Population[P, Inv]:
+        """Run like :meth:`run`, but inside a running event loop.
+
+        Use this from async code, for example a study runner that also awaits
+        held-out evaluations, instead of a private method.
+
+        Returns:
+            The final population, or the last complete population on a budget stop.
+        """
         ui_process = None
         if self._launch_ui:
             from genai_opt.optimizer_engine.dashboard import start_dashboard_ui

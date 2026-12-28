@@ -9,6 +9,7 @@ nav:
   - Home: index.md
   - Getting Started: getting-started.md
   - Iteration Phases: phases.md
+  - Running Studies: studies.md
   - Checkpoints and Resuming: checkpoints.md
   - LLM Credentials and Cost: llm-credentials-and-cost.md
   - API Reference: api.md

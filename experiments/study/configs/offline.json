@@ -1,0 +1,26 @@
+{
+  "study_id": "offline",
+  "task": "haiku",
+  "backend": "fake",
+  "model": "offline-sim",
+  "population_size": 6,
+  "iterations": 2,
+  "mutation_rate": 0.35,
+  "train_cases": 4,
+  "seeds": [0, 1],
+  "variants": [
+    {"name": "full", "policy": "full", "replacement": "truncation", "k": 3},
+    {"name": "reuse", "policy": "reuse", "replacement": "truncation", "k": 3},
+    {"name": "bounded", "policy": "bounded", "replacement": "truncation", "k": 3, "policy_params": {"batch_size": 2}},
+    {"name": "adaptive", "policy": "adaptive", "replacement": "truncation", "k": 3}
+  ],
+  "validation_finalists": 3,
+  "baseline": true,
+  "prices": {
+    "version": "simulated-v1",
+    "effective_date": "2026-12-01",
+    "input_usd_per_million": "0.15",
+    "output_usd_per_million": "0.60",
+    "simulated": true
+  }
+}

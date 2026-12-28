@@ -1,0 +1,26 @@
+{
+  "study_id": "pilot",
+  "task": "haiku",
+  "backend": "openai",
+  "model": "REPLACE_WITH_MODEL",
+  "population_size": 4,
+  "iterations": 2,
+  "mutation_rate": 0.35,
+  "train_cases": 2,
+  "seeds": [0],
+  "variants": [
+    {"name": "full", "policy": "full", "replacement": "truncation", "k": 2}
+  ],
+  "validation_finalists": 2,
+  "baseline": false,
+  "budget": {"max_calls": 0, "max_cost_usd": "0", "input_bound": 4096, "max_concurrency": 4},
+  "final_budget": {"max_calls": 0, "max_cost_usd": "0", "input_bound": 4096},
+  "prices": {
+    "version": "REPLACE_WITH_PRICE_VERSION",
+    "effective_date": "2026-12-28",
+    "input_usd_per_million": "0",
+    "output_usd_per_million": "0",
+    "simulated": false
+  },
+  "estimate": {"generation_in": 600, "generation_out": 250, "judge_in": 700, "judge_out": 60, "operator_in": 500, "operator_out": 150}
+}
