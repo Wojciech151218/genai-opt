@@ -42,6 +42,16 @@ run's survivors, and the cost it would have caused. A sample the run never took 
 generation *incomplete*; it is counted, not guessed. Replay does not explore the offspring a
 different decision would have produced, and it uses no network.
 
+## Rehearsal and failure injection
+
+`OfflineChatModel` can also drop usage metadata (`report_usage=False`), fail parsing for
+chosen schemas (`parse_failures=["HaikuEvaluation"]`) and cancel after a number of calls
+(`cancel_after`). `tests/integration/test_rehearsal.py` uses them to check that missing
+usage stays *unknown* rather than zero, that a failed or cancelled trial is recorded and the
+run can be resumed, that a budget stop keeps the last complete generation, that ties at the
+survivor boundary are decided like full evaluation, and that the history database agrees with
+`trials.csv` (a skipped candidate has status `pruned` and no fitness, never 0).
+
 ## Simulated versus paid
 
 The `fake` backend is a scripted, deterministic model whose replies depend on prompt, case
