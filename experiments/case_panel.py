@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
@@ -34,6 +35,9 @@ from genai_opt.optimizer_engine.serialization import serialize_value
 from genai_opt.optimizer_engine.utils.timed_operation import Outcome, timed_operation
 
 Split = Literal["train", "validation", "test"]
+
+
+_PART_TOLERANCE = 1e-9
 
 
 class IncompleteCaseScoresError(ValueError):
@@ -134,19 +138,22 @@ def score_bounds(
     repeats: int,
     low: float,
     high: float,
+    partial: Mapping[str, Sequence[tuple[float, float]]] | None = None,
 ) -> tuple[float, float]:
     """Lowest and highest aggregate still reachable.
 
-    Every repeat not yet scored may still end anywhere in ``[low, high]``. With
-    all repeats present the two bounds equal :func:`aggregate_scores` exactly.
+    Every repeat not yet scored may still end anywhere in ``[low, high]``. A
+    ``partial`` repeat (its local part is known, the judge part is not) ends in
+    its own ``(lowest, highest)`` interval. With all repeats present the two
+    bounds equal :func:`aggregate_scores` exactly.
     """
     lows, highs = [], []
     for case_id in case_ids:
         scores = list(scores_by_case.get(case_id, ()))
-        missing = max(repeats - len(scores), 0)
-        total = sum(scores)
-        lows.append((total + missing * low) / repeats)
-        highs.append((total + missing * high) / repeats)
+        open_items = list((partial or {}).get(case_id, ()))
+        missing = max(repeats - len(scores) - len(open_items), 0)
+        lows.append((sum(scores) + sum(lo for lo, _ in open_items) + missing * low) / repeats)
+        highs.append((sum(scores) + sum(hi for _, hi in open_items) + missing * high) / repeats)
     return sum(lows) / len(lows), sum(highs) / len(highs)
 
 
@@ -179,8 +186,41 @@ class PanelInvocation(BaseModel):
         return grouped
 
 
+@dataclass(frozen=True)
+class LocalScore:
+    """The cheap, local part of a two-part score, known before any judge call.
+
+    Attributes:
+        score: The local part, already on the fitness scale.
+        judge_max: The most the judge part can still add.
+        skip_judge: The local result already decides the case (an invalid
+            response, or a local score too low to be worth a judge call). The
+            case then scores exactly ``score``.
+        diagnostics: Components to export, such as the rubric parts.
+    """
+
+    score: float
+    judge_max: float = 0.0
+    skip_judge: bool = False
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def bounds(self) -> tuple[float, float]:
+        """Interval the case's final score lies in."""
+        return self.score, self.score + (0.0 if self.skip_judge else self.judge_max)
+
+
+@dataclass
+class _OpenCase:
+    case: Case
+    repeat: int
+    response: Any
+    local: LocalScore
+
+
 CaseInvoke = Callable[[SimpleSystemPromptPhenotype, Case], Awaitable[Outcome[Any]]]
-CaseEvaluate = Callable[[Any, Case], Awaitable[Outcome[float]]]
+CaseEvaluate = Callable[[Any, Case], Awaitable[Outcome[Any]]]
+CaseJudge = Callable[[Any, Case, LocalScore], Awaitable[Outcome[float]]]
 
 
 async def _unused_invoke(_phenotype: SimpleSystemPromptPhenotype) -> Any:
@@ -197,13 +237,22 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
     Fitness is declared to lie in ``[0, 100]`` and per-case scores are checked
     against that range, because elimination is only sound if the range holds.
 
+    With ``case_judge_function`` a case takes two stages. The first invokes the
+    prompt and computes a :class:`LocalScore`; the second asks the judge for the
+    remaining part unless the local score already settles the case. In between,
+    the case is known to end in ``[local, local + judge_max]``, which is what lets
+    :class:`~genai_opt.optimizer_engine.evaluation_policy.BoundedEvaluation` skip a
+    judge call that cannot change who survives.
+
     Args:
         phenotype: The prompt and the model that runs it.
         panel: The cases every candidate is scored on.
         case_invoke_function: Runs the prompt on one case.
-        case_evaluate_function: Scores one response for one case.
+        case_evaluate_function: Scores one response for one case; in two-part
+            mode it returns a :class:`LocalScore`.
         mutate_function: Rewrites the prompt.
         crossover_function: Merges two prompts.
+        case_judge_function: Optional second stage returning the judge part.
     """
 
     fitness_range = (0.0, 100.0)
@@ -217,6 +266,7 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
         case_evaluate_function: CaseEvaluate,
         mutate_function: Any,
         crossover_function: Any,
+        case_judge_function: CaseJudge | None = None,
     ):
         super().__init__(
             phenotype=phenotype,
@@ -229,44 +279,59 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
         self.panel = panel
         self._case_invoke_function = case_invoke_function
         self._case_evaluate_function = case_evaluate_function
+        self._case_judge_function = case_judge_function
         self._timed_case_invoke = timed_operation(case_invoke_function)
         self._timed_case_evaluate = timed_operation(case_evaluate_function)
+        self._timed_case_judge = timed_operation(case_judge_function) if case_judge_function else None
         self._case_results: list[CaseResult] = []
+        self._open: _OpenCase | None = None
+
+    @property
+    def _parts(self) -> int:
+        return 2 if self._case_judge_function is not None else 1
 
     def _plan(self) -> list[tuple[Case, int]]:
         return [(case, repeat) for repeat in range(self.panel.repeats) for case in self.panel.cases]
 
     @property
     def stage_count(self) -> int:
-        """Cases times repeats."""
-        return len(self.panel.cases) * self.panel.repeats
+        """Cases times repeats, times two when a judge stage exists."""
+        return len(self.panel.cases) * self.panel.repeats * self._parts
 
     def stages_done(self) -> int:
-        """Stages scored so far in the current evaluation."""
-        return self.stage_count if self.has_complete_evaluation else len(self._case_results)
+        """Stages finished so far in the current evaluation."""
+        if self.has_complete_evaluation:
+            return self.stage_count
+        return len(self._case_results) * self._parts + (1 if self._open is not None else 0)
 
     def next_case_id(self) -> str | None:
         """The case the next stage will run."""
+        if self._open is not None:
+            return self._open.case.case_id
         plan = self._plan()
         done = len(self._case_results)
         return plan[done][0].case_id if done < len(plan) else None
 
     def _clear_partial(self) -> None:
         self._case_results = []
+        self._open = None
 
     def evaluation_bounds(self) -> tuple[float, float]:
         """The interval the final fitness is still guaranteed to lie in."""
         if self.has_complete_evaluation:
             return self.evaluation, self.evaluation
+        if self.fitness_range is None:
+            return -math.inf, math.inf
         by_case: dict[str, list[float]] = {}
         for result in self._case_results:
             by_case.setdefault(result.case_id, []).append(result.score)
-        if self.fitness_range is None:
-            return -math.inf, math.inf
+        partial = {self._open.case.case_id: [self._open.local.bounds]} if self._open is not None else None
         low, high = self.fitness_range
-        return score_bounds(by_case, self.panel.case_ids, self.panel.repeats, low, high)
+        return score_bounds(by_case, self.panel.case_ids, self.panel.repeats, low, high, partial)
 
     async def _advance(self, emit: Emit) -> StageOutcome:
+        if self._open is not None:
+            return await self._judge_stage(self._open, emit)
         plan = self._plan()
         index = len(self._case_results)
         if index >= len(plan):
@@ -282,25 +347,54 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
         evaluation: Operation = await self._timed(self._timed_case_evaluate(invocation.value, case), "evaluate")
         if trial is not None:
             trial.evaluation_id = str(evaluation.id)
-        score = float(evaluation.value)
+        response = serialize_value(invocation.value)
+        if self._case_judge_function is None:
+            score = float(evaluation.value)
+            diagnostics = dict(evaluation.diagnostics)
+        else:
+            local: LocalScore = evaluation.value
+            self._check_range(local.score, f"local score of case {case.case_id!r}")
+            self._check_range(local.bounds[1], f"local bound of case {case.case_id!r}")
+            diagnostics = {**local.diagnostics, **evaluation.diagnostics, "part": "local"}
+            if not local.skip_judge and local.judge_max > 0:
+                self._open = _OpenCase(case, repeat, invocation.value, local)
+                await emit(evaluation)
+                return StageOutcome(response=invocation.value, score=None, diagnostics=diagnostics)
+            score = local.score
         self._check_range(score, f"score of case {case.case_id!r}")
+        self._record(case, repeat, response, score, diagnostics)
+        await emit(evaluation)
+        return StageOutcome(response=invocation.value, score=score, diagnostics={**diagnostics, "repeat": repeat})
+
+    async def _judge_stage(self, pending: _OpenCase, emit: Emit) -> StageOutcome:
+        assert self._timed_case_judge is not None
+        trial = _active_trial.get()
+        judged: Operation = await self._timed(
+            self._timed_case_judge(pending.response, pending.case, pending.local), "evaluate"
+        )
+        if trial is not None:
+            trial.evaluation_id = str(judged.id)
+        part = float(judged.value)
+        if not -_PART_TOLERANCE <= part <= pending.local.judge_max + _PART_TOLERANCE:
+            raise ValueError(f"judge part {part} is outside [0, {pending.local.judge_max}]")
+        score = pending.local.score + part
+        self._check_range(score, f"score of case {pending.case.case_id!r}")
+        diagnostics = {**pending.local.diagnostics, **judged.diagnostics, "judge_part": part, "part": "judge"}
+        self._record(pending.case, pending.repeat, serialize_value(pending.response), score, diagnostics)
+        await emit(judged)
+        return StageOutcome(
+            response=pending.response, score=score, diagnostics={**diagnostics, "repeat": pending.repeat}
+        )
+
+    def _record(self, case: Case, repeat: int, response: Any, score: float, diagnostics: dict[str, Any]) -> None:
         result = CaseResult(
-            case_id=case.case_id,
-            repeat=repeat,
-            response=serialize_value(invocation.value),
-            score=score,
-            diagnostics=evaluation.diagnostics,
+            case_id=case.case_id, repeat=repeat, response=response, score=score, diagnostics=diagnostics
         )
         # A new list every time: copies of this genome must keep their own results.
         self._case_results = [*self._case_results, result]
-        await emit(evaluation)
-        if len(self._case_results) == len(plan):
+        self._open = None
+        if len(self._case_results) == len(self._plan()):
             self._finish()
-        return StageOutcome(
-            response=invocation.value,
-            score=score,
-            diagnostics={**evaluation.diagnostics, "repeat": repeat},
-        )
 
     def _finish(self) -> None:
         suite = PanelInvocation(results=list(self._case_results))
@@ -316,6 +410,7 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
             case_evaluate_function=self._case_evaluate_function,
             mutate_function=self._mutate_function,
             crossover_function=self._crossover_function,
+            case_judge_function=self._case_judge_function,
         )
 
     @classmethod
@@ -334,6 +429,7 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
             case_evaluate_function=context["case_evaluate_function"],
             mutate_function=context["mutate_function"],
             crossover_function=context["crossover_function"],
+            case_judge_function=context.get("case_judge_function"),
         )
         genome._restore_runtime_state(data, invocation_schema=PanelInvocation)
         return genome

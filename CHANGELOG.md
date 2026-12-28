@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The synthetic-transactions fitness is `D + J`: a free local part `D` in [0, 70]
+  and a judge part `J` in [0, 30]; both are exported as diagnostics, the judge is
+  routed through the usage accounting, and `build_synthetic_panel_experiment`
+  scores scenario panels in two stages (local, then judge) so `BoundedEvaluation`
+  can skip a judge call with `U = D + 30`. Scenario families are split into
+  train, validation and test; the haiku example has 10/5/15 themes.
 - The haiku example scores 0-100: a weighted rubric (poetic quality 40%, cultural
   relevance 30%, theme fit 20%, originality 10%) given the topic, and a wrong
   syllable pattern scores 0 without calling the judge. The optional `haiku` extra

@@ -344,3 +344,16 @@ def test_policy_settings_are_validated_and_must_match_on_resume():
     policy.load_state_dict(policy.state_dict())
     with pytest.raises(ValueError, match="batch_size"):
         BoundedEvaluation(batch_size=2).load_state_dict(policy.state_dict())
+
+
+@pytest.mark.parametrize("threshold, pruned", [(75, True), (60.5, True), (60, False)])
+def test_five_cases_with_two_zeros_have_upper_bound_60(threshold, pruned):
+    scores = {"p": {"c0": 0.0, "c1": 0.0, "c2": 100.0, "c3": 100.0, "c4": 100.0}}
+    lab = Lab(scores=scores, cases=5)
+
+    candidate = _offspring_round(lab, "p", [_incumbent(threshold)], k=1)
+
+    assert candidate.is_pruned is pruned
+    assert lab.stages == (2 if pruned else 5)
+    if pruned:
+        assert candidate.pruned.upper_bound == pytest.approx(60.0)

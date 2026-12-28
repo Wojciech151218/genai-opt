@@ -60,6 +60,41 @@ CULTURAL_THEMES = (
     "tanabata wishes and the Weaver Star",
 )
 
+# Fixed panels. The five themes of the original script count as development data.
+TRAIN_THEMES = (
+    *CULTURAL_THEMES,
+    "hinamatsuri (Girls' Day) dolls and the hope of spring",
+    "chanoyu (tea ceremony) and ichi-go ichi-e, one time one meeting",
+    "bon odori dance and the return of ancestral spirits",
+    "kintsugi repair and the beauty of imperfection",
+    "shogatsu (New Year) first shrine visit",
+)
+VALIDATION_THEMES = (
+    "setsubun bean-throwing and the turn of the season",
+    "ayame (iris) blooming in the rainy season",
+    "ukai cormorant fishing on a summer night",
+    "momiji-gari (autumn leaf viewing) at a mountain temple",
+    "mochitsuki rice-cake pounding at year end",
+)
+TEST_THEMES = (
+    "hanabi (fireworks) over a summer river",
+    "shichi-go-san shrine blessings for children",
+    "kodomo no hi carp streamers in the wind",
+    "suzumushi (bell cricket) and autumn evenings",
+    "furin (wind chimes) in the summer heat",
+    "noren curtains at the door of an old shop",
+    "ikebana and the beauty of empty space",
+    "onsen steam in a snowy village",
+    "toro nagashi (floating lanterns) for the dead",
+    "shakuhachi flute and distant temple bells",
+    "uguisu (bush warbler) and early plum blossom",
+    "taue rice-planting songs in flooded paddies",
+    "sumi-e ink and a single brush stroke",
+    "yatai ramen stall on a winter night",
+    "daruma doll and the single painted eye",
+)
+THEME_SPLITS = {"train": TRAIN_THEMES, "validation": VALIDATION_THEMES, "test": TEST_THEMES}
+
 SEED_SYSTEM_PROMPTS: tuple[str, ...] = (
     "You are a haiku poet. Write three-line poems with seasonal imagery.",
     (
@@ -279,10 +314,11 @@ def haiku_panel(
     split: str = "train",
     *,
     repeats: int = 1,
-    themes: tuple[str, ...] = CULTURAL_THEMES,
+    themes: tuple[str, ...] | None = None,
 ) -> CasePanel:
     """A fixed panel with one case per cultural theme. Every candidate sees the same themes."""
-    cases = tuple(Case(case_id=f"theme-{n}", text=theme, group=theme) for n, theme in enumerate(themes))
+    chosen = themes if themes is not None else THEME_SPLITS[split]
+    cases = tuple(Case(case_id=f"{split}-theme-{n}", text=theme, group=theme) for n, theme in enumerate(chosen))
     return CasePanel(name="haiku-themes", split=split, cases=cases, repeats=repeats, version=RUBRIC_VERSION)  # type: ignore[arg-type]
 
 
