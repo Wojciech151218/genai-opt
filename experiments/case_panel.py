@@ -406,7 +406,9 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
             if not local.skip_judge and local.judge_max > 0:
                 self._open = _OpenCase(case, repeat, invocation.value, local)
                 await emit(evaluation)
-                return StageOutcome(response=invocation.value, score=None, diagnostics=diagnostics)
+                return StageOutcome(
+                    response=invocation.value, score=None, diagnostics={**diagnostics, "repeat": repeat}
+                )
             score = local.score
         self._check_range(score, f"score of case {case.case_id!r}")
         self._record(case, repeat, response, score, diagnostics)

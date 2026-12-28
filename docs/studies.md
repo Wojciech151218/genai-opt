@@ -1,0 +1,50 @@
+# Running studies
+
+`experiments/study/` runs comparisons between evaluation methods, keeps everything
+needed to reproduce them, and can re-decide a finished run under another method
+**without calling a model**.
+
+```bash
+python -m experiments.study run --config experiments/study/configs/offline.json
+python -m experiments.study estimate --config experiments/study/configs/pilot.json
+python -m experiments.study replay --config experiments/study/configs/offline.json --policy bounded
+python -m experiments.study report --study-id offline
+```
+
+## Configuration
+
+One JSON file (see `configs/offline.json`) holds the task (`haiku` or `synthetic`), the
+backend (`fake` or `openai`), population, iterations, seeds, the variants (policy,
+replacement, `k`, policy parameters, repeats per case), the optimisation budget, a
+separate budget for the final evaluation, and a price snapshot. A paid backend is
+refused without a budget and prices. `pilot.json` ships with every limit set to zero, so
+it cannot spend anything until the team fills in its numbers.
+
+## What a run leaves
+
+`.checkpoints/studies/<study_id>/<run_id>/` contains `manifest.json` (code SHA, Python and
+package versions, model, seed, policies, limits, prices, panel fingerprints, config hash),
+`run.db` (engine checkpoints, readable by the history panel), `events.jsonl`,
+`trials.csv` (one row per sample stage with its tokens and cost), `generations.json`
+(parents, offspring, survivors) and `summary.json`.
+
+Running the same configuration again **resumes** an unfinished run and **skips** a finished
+one. A changed configuration is refused; `--new-trial` starts `<run_id>-t2` beside the old
+run. Held-out evaluation picks the winner on validation, then scores only that prompt on
+the test panel; the best seed prompt gets the same treatment as a baseline.
+
+## Replay
+
+Replay loads the full table of candidate × case × sample of a finished run and re-decides
+every generation on the *same* parents and offspring. The policy sees only the samples it
+asks for. The report gives the survivors it would choose, the mismatches against the full
+run's survivors, and the cost it would have caused. A sample the run never took makes the
+generation *incomplete*; it is counted, not guessed. Replay does not explore the offspring a
+different decision would have produced, and it uses no network.
+
+## Simulated versus paid
+
+The `fake` backend is a scripted, deterministic model whose replies depend on prompt, case
+and sample number. Its tokens and dollars are **simulated** (`price_source` says so in every
+file) and only check the software. `estimate` is a conservative prediction, not a
+measurement: it assumes every response is judged and nothing is skipped.

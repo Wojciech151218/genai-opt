@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   case to the candidates near the survivor boundary and to the leader, within
   per-case, per-phase and budget limits, and records the reason for each one. Panel
   genomes can take extra samples; fitness stays the equal-weight mean of case means.
+- `experiments/study`: configuration, a runner with manifests and resumption,
+  held-out evaluation, an offline scripted model, replay of a finished run under
+  another evaluation policy without any model call, cost estimates, and CSV/SVG
+  reports (`python -m experiments.study run|estimate|replay|report`).
+- `Engine.run_async()` as the public way to run inside an event loop.
 - Example `experiments/case_panel.py` (fixed case panel, repeats averaged within a
   case and cases weighted equally, service errors never counted as zero) and
   `experiments/syllables.py` (CMU dictionary with a spelling fallback).
