@@ -13,6 +13,7 @@ numbers it produces are software checks, **not** evidence about real LLMs.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import random
@@ -197,6 +198,10 @@ class OfflineChatModel(BaseChatModel):
     seed: str = "0"
     noise: float = 8.0
     counts: dict[str, int] = Field(default_factory=dict)
+    report_usage: bool = True
+    parse_failures: list[str] = Field(default_factory=list)
+    cancel_after: int | None = None
+    calls_made: int = 0
 
     @property
     def _llm_type(self) -> str:
@@ -208,23 +213,27 @@ class OfflineChatModel(BaseChatModel):
     def with_structured_output(self, schema, **kwargs):
         """Return a runnable producing an ``include_raw`` payload for ``schema``."""
 
+        async def arespond(prompt_value: Any) -> dict[str, Any]:
+            if self.cancel_after is not None and self.calls_made >= self.cancel_after:
+                raise asyncio.CancelledError
+            return respond(prompt_value)
+
         def respond(prompt_value: Any) -> dict[str, Any]:
+            self.calls_made += 1
             text = prompt_value.to_string() if hasattr(prompt_value, "to_string") else str(prompt_value)
             key = f"{schema.__name__}|{text}"
             nth = self.counts.get(key, 0)
             self.counts[key] = nth + 1
             parsed = self._reply(schema, text, _rng(self.seed, key, nth))
             completion = max(20, len(parsed.model_dump_json()) // 4)
-            raw = AIMessage(
-                content="",
-                response_metadata={
-                    "model_name": self.model,
-                    "token_usage": {"prompt_tokens": max(1, len(text) // 4), "completion_tokens": completion},
-                },
-            )
+            usage = {"prompt_tokens": max(1, len(text) // 4), "completion_tokens": completion}
+            metadata = {"model_name": self.model, **({"token_usage": usage} if self.report_usage else {})}
+            raw = AIMessage(content="", response_metadata=metadata)
+            if schema.__name__ in self.parse_failures:
+                return {"raw": raw, "parsed": None, "parsing_error": ValueError("scripted parse failure")}
             return {"raw": raw, "parsed": parsed, "parsing_error": None}
 
-        return RunnableLambda(respond)
+        return RunnableLambda(respond, afunc=arespond)
 
     def _reply(self, schema: Any, text: str, rng: random.Random):
         if schema is SystemPromptMutation:
