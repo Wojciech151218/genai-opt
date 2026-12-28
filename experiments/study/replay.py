@@ -172,6 +172,7 @@ class GenerationReplay:
     replay_cost_usd: str
     recorded_cost_usd: str
     pruned: int
+    recorded_judge_calls: int = 0
     error: str | None = None
 
 
@@ -242,6 +243,7 @@ def replay_run(run_dir: Path, config: StudyConfig, variant: VariantSpec, k: int 
                 replay_cost_usd=str(cost),
                 recorded_cost_usd=str(recorded_cost),
                 pruned=sum(g.is_pruned for g in offspring),
+                recorded_judge_calls=sum(1 for key, r in rows.items() if key[3] == iteration and r.has_judge),
                 error=error,
             )
         )
@@ -258,6 +260,7 @@ def replay_run(run_dir: Path, config: StudyConfig, variant: VariantSpec, k: int 
         "replay_cost_usd": str(sum((Decimal(r.replay_cost_usd) for r in done), Decimal(0))),
         "recorded_cost_usd": str(sum((Decimal(r.recorded_cost_usd) for r in done), Decimal(0))),
         "requested_judge_calls": sum(r.requested_judge_calls for r in done),
+        "recorded_judge_calls": sum(r.recorded_judge_calls for r in done),
         "price_source": manifest["price_source"],
         "detail": [r.__dict__ for r in results],
     }

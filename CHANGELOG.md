@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Study protocol safeguards: reproducible shuffled run order within each seed,
   and `freeze_before_test` with a `finalize` command that freezes every winner with a hash
   before any test case is scored.
+- `python -m experiments.study analyze`: paired quality differences with bootstrap
+  intervals, savings, tolerance verdicts, validation-test gap and TOP-K agreement.
 - `Engine.run_async()` as the public way to run inside an event loop.
 - Example `experiments/case_panel.py` (fixed case panel, repeats averaged within a
   case and cases weighted equally, service errors never counted as zero) and
