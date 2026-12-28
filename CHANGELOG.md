@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   result and fitness. The default remains `False`.
 - Configurable replacement policies: generational replacement (the default),
   elitist replacement, and μ+λ truncation replacement.
+- `EvaluationPolicy`, `FullEvaluation` and `ReuseEvaluation` for scheduling
+  both evaluation phases through `Engine`, `ExperimentBuilder` or `Population`.
+
+### Fixed
+
+- Reuse now requires a stored invocation and its fitness. Resampling invalidates
+  the old score, and copied offspring no longer inherit a parent's result.
 
 ### Changed
 
