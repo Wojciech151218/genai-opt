@@ -28,6 +28,7 @@ from genai_opt.optimizer_engine.convergence_criterion import (
 from genai_opt.optimizer_engine.engine import Engine
 from genai_opt.optimizer_engine.engine_state import EngineState, IterationPhase
 from genai_opt.optimizer_engine.evaluation_policy import (
+    AdaptiveEvaluation,
     BoundedEvaluation,
     EvaluationPolicy,
     FullEvaluation,
@@ -68,6 +69,7 @@ from genai_opt.optimizer_engine.reproduction_policy import (
 )
 
 __all__ = [
+    "AdaptiveEvaluation",
     "BoundedEvaluation",
     "BudgetExceeded",
     "BudgetLimits",

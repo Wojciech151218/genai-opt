@@ -275,6 +275,18 @@ class Genome(ABC, Generic[P, Inv]):
         low, high = self.fitness_range or (-math.inf, math.inf)
         return low, high
 
+    def sample_scores(self) -> dict[str, list[float]] | None:
+        """Scores of every sample so far, by case, or ``None`` when the genome has no cases.
+
+        A genome that returns this and implements :meth:`request_sample` can be
+        re-sampled by :class:`~genai_opt.optimizer_engine.evaluation_policy.AdaptiveEvaluation`.
+        """
+        return None
+
+    def request_sample(self, case_id: str, reason: str) -> None:
+        """Queue one more independent sample of a case. Not supported by default."""
+        raise NotImplementedError(f"{type(self).__name__} does not support extra samples")
+
     def _prune(self, record: PruneRecord) -> None:
         self._pruned = record
 

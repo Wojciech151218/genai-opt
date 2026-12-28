@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal, Self
 
@@ -38,6 +39,9 @@ Split = Literal["train", "validation", "test"]
 
 
 _PART_TOLERANCE = 1e-9
+
+sample_index: ContextVar[int | None] = ContextVar("sample_index", default=None)
+"""Index of the sample (repeat) of a case currently being taken, for scripted models."""
 
 
 class IncompleteCaseScoresError(ValueError):
@@ -285,6 +289,41 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
         self._timed_case_judge = timed_operation(case_judge_function) if case_judge_function else None
         self._case_results: list[CaseResult] = []
         self._open: _OpenCase | None = None
+        self._extra: tuple[str, str] | None = None
+
+    def sample_scores(self) -> dict[str, list[float]]:
+        """Scores of every sample so far, by case, in the panel's case order."""
+        scores: dict[str, list[float]] = {case_id: [] for case_id in self.panel.case_ids}
+        for result in self._case_results:
+            scores[result.case_id].append(result.score)
+        return scores
+
+    def sample_counts(self) -> dict[str, int]:
+        """How many samples each case has so far."""
+        return {case_id: len(scores) for case_id, scores in self.sample_scores().items()}
+
+    def request_sample(self, case_id: str, reason: str) -> None:
+        """Ask for one more independent sample of a case of an already complete evaluation.
+
+        The new sample is taken by the next stages the genome is advanced through
+        (one, or two when a judge stage exists), and the fitness is then recomputed
+        from every sample, cases still weighing equally. The reason is kept in the
+        sample's diagnostics so the decision can be audited.
+        """
+        if not self.has_complete_evaluation:
+            raise ValueError("Extra samples are only taken for a complete evaluation")
+        if case_id not in self.panel.case_ids:
+            raise ValueError(f"Unknown case {case_id!r}")
+        if self._extra is not None or self._open is not None:
+            raise ValueError("The previous extra sample has not finished")
+        self._extra = (case_id, reason)
+
+    @property
+    def is_resolved(self) -> bool:
+        """Complete or pruned, and with no extra sample under way."""
+        if self._pruned is None and (self._extra is not None or self._open is not None):
+            return False
+        return super().is_resolved
 
     @property
     def _parts(self) -> int:
@@ -308,6 +347,8 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
         """The case the next stage will run."""
         if self._open is not None:
             return self._open.case.case_id
+        if self._extra is not None:
+            return self._extra[0]
         plan = self._plan()
         done = len(self._case_results)
         return plan[done][0].case_id if done < len(plan) else None
@@ -315,6 +356,7 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
     def _clear_partial(self) -> None:
         self._case_results = []
         self._open = None
+        self._extra = None
 
     def evaluation_bounds(self) -> tuple[float, float]:
         """The interval the final fitness is still guaranteed to lie in."""
@@ -333,10 +375,15 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
         if self._open is not None:
             return await self._judge_stage(self._open, emit)
         plan = self._plan()
-        index = len(self._case_results)
-        if index >= len(plan):
-            raise RuntimeError("This genome has no pending stage")
-        case, repeat = plan[index]
+        if self._extra is not None:
+            case = next(c for c in self.panel.cases if c.case_id == self._extra[0])
+            repeat = self.sample_counts()[case.case_id]
+        else:
+            index = len(self._case_results)
+            if index >= len(plan):
+                raise RuntimeError("This genome has no pending stage")
+            case, repeat = plan[index]
+        sample_index.set(repeat)
         trial = _active_trial.get()
         invocation: Operation = await self._timed(self._timed_case_invoke(self.phenotype, case), "invoke")
         if trial is not None:
@@ -350,12 +397,12 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
         response = serialize_value(invocation.value)
         if self._case_judge_function is None:
             score = float(evaluation.value)
-            diagnostics = dict(evaluation.diagnostics)
+            diagnostics = {**evaluation.diagnostics, **self._extra_info()}
         else:
             local: LocalScore = evaluation.value
             self._check_range(local.score, f"local score of case {case.case_id!r}")
             self._check_range(local.bounds[1], f"local bound of case {case.case_id!r}")
-            diagnostics = {**local.diagnostics, **evaluation.diagnostics, "part": "local"}
+            diagnostics = {**local.diagnostics, **evaluation.diagnostics, "part": "local", **self._extra_info()}
             if not local.skip_judge and local.judge_max > 0:
                 self._open = _OpenCase(case, repeat, invocation.value, local)
                 await emit(evaluation)
@@ -368,6 +415,7 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
 
     async def _judge_stage(self, pending: _OpenCase, emit: Emit) -> StageOutcome:
         assert self._timed_case_judge is not None
+        sample_index.set(pending.repeat)
         trial = _active_trial.get()
         judged: Operation = await self._timed(
             self._timed_case_judge(pending.response, pending.case, pending.local), "evaluate"
@@ -379,12 +427,21 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
             raise ValueError(f"judge part {part} is outside [0, {pending.local.judge_max}]")
         score = pending.local.score + part
         self._check_range(score, f"score of case {pending.case.case_id!r}")
-        diagnostics = {**pending.local.diagnostics, **judged.diagnostics, "judge_part": part, "part": "judge"}
+        diagnostics = {
+            **pending.local.diagnostics,
+            **judged.diagnostics,
+            "judge_part": part,
+            "part": "judge",
+            **self._extra_info(),
+        }
         self._record(pending.case, pending.repeat, serialize_value(pending.response), score, diagnostics)
         await emit(judged)
         return StageOutcome(
             response=pending.response, score=score, diagnostics={**diagnostics, "repeat": pending.repeat}
         )
+
+    def _extra_info(self) -> dict[str, Any]:
+        return {"extra_sample": True, "reason": self._extra[1]} if self._extra is not None else {}
 
     def _record(self, case: Case, repeat: int, response: Any, score: float, diagnostics: dict[str, Any]) -> None:
         result = CaseResult(
@@ -393,14 +450,17 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
         # A new list every time: copies of this genome must keep their own results.
         self._case_results = [*self._case_results, result]
         self._open = None
-        if len(self._case_results) == len(self._plan()):
+        if self._extra is not None or len(self._case_results) == len(self._plan()):
+            self._extra = None
             self._finish()
 
     def _finish(self) -> None:
-        suite = PanelInvocation(results=list(self._case_results))
+        results = list(self._case_results)
+        suite = PanelInvocation(results=results)
         value = aggregate_scores(suite.scores_by_case(), self.panel.case_ids)
-        self._set_invocation(suite)
+        self._set_invocation(suite)  # storing a new invocation drops partial state
         self._set_evaluation(value)
+        self._case_results = results
 
     def _child(self, phenotype: SimpleSystemPromptPhenotype) -> Self:
         return self.__class__(
@@ -432,4 +492,6 @@ class PanelPromptGenome(SimpleSystemPromptGenome[PanelInvocation]):
             case_judge_function=context.get("case_judge_function"),
         )
         genome._restore_runtime_state(data, invocation_schema=PanelInvocation)
+        if genome.has_complete_evaluation:
+            genome._case_results = list(genome.invocation.results)
         return genome
