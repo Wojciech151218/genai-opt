@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 from contextvars import ContextVar
+from enum import StrEnum
 from statistics import mean, variance
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -59,6 +60,35 @@ class Trial(BaseModel):
 
 
 _active_trial: ContextVar[Trial | None] = ContextVar("active_trial", default=None)
+
+
+class EvaluationStatus(StrEnum):
+    """Where a candidate stands. A pruned candidate has no fitness, never a fake zero."""
+
+    PENDING = "pending"
+    PARTIAL = "partial"
+    COMPLETE = "complete"
+    PRUNED = "pruned"
+
+
+class PruneRecord(BaseModel):
+    """Why a candidate was dropped before it was fully evaluated.
+
+    Attributes:
+        upper_bound: The best fitness the candidate could still reach.
+        threshold: The k-th best complete fitness at that moment.
+        iteration: Iteration in which the decision was taken.
+        phase: Evaluation phase of the decision.
+        skipped_stages: Stages (for example cases) that were never run.
+        reason: Human readable rule that fired.
+    """
+
+    upper_bound: float
+    threshold: float
+    iteration: int
+    phase: str
+    skipped_stages: int = 0
+    reason: str = "upper bound is below the k-th best complete fitness"
 
 
 class EvaluationStats(BaseModel):

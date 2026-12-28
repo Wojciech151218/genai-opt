@@ -31,6 +31,8 @@ class PhenotypeState(Generic[P, Inv]):
     parent_ids: list[str] = field(default_factory=list)
     operator_name: str = "seed"
     generation_created: int = 0
+    evaluation_status: str = "pending"
+    pruned: dict[str, Any] | None = None
 
 
 @dataclass
@@ -58,6 +60,8 @@ class IterationMetadata(Generic[P, Inv]):
     interrupted_count: int = 0
     local_count: int = 0
     complete_count: int = 0
+    pruned_count: int = 0
+    skipped_stages: int = 0
     stop_reason: str | None = None
 
     @property
@@ -74,6 +78,8 @@ class IterationMetadata(Generic[P, Inv]):
             "interrupted_count": self.interrupted_count,
             "local_count": self.local_count,
             "complete_count": self.complete_count,
+            "pruned_count": self.pruned_count,
+            "skipped_stages": self.skipped_stages,
             "stop_reason": self.stop_reason,
         }
 
@@ -149,6 +155,8 @@ class IterationMetadata(Generic[P, Inv]):
                     parent_ids=genome.parent_ids,
                     operator_name=genome.operator_name,
                     generation_created=genome.generation_created,
+                    evaluation_status=genome.evaluation_status.value,
+                    pruned=genome.pruned.model_dump(mode="json") if genome.pruned is not None else None,
                     fitness=fitness,
                     invocation=invocation,
                 )

@@ -170,15 +170,24 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         phase: IterationPhase,
     ) -> list[Operation]:
         operations: list[Operation] = []
+        offspring_phase = phase is IterationPhase.EVALUATE_OFFSPRING
         async for operation in population.evaluate_population_stream(
             evaluation_policy=self.evaluation_policy,
             progress=self.progress,
             iteration=self.iteration,
             phase=phase.value,
+            incumbents=self.population.population if offspring_phase else None,
+            survivors=self._survivor_count() if offspring_phase else None,
         ):
             operations.append(operation)
             await self.experiment_controller.control_operation(self.iteration, phase, operation)
         return operations
+
+    def _survivor_count(self) -> int | None:
+        """How many genomes the replacement keeps, when that is a fixed best-of rule."""
+        if getattr(self.replacement_policy, "survivor_rule", None) != "truncation":
+            return None
+        return getattr(self.replacement_policy, "survivor_count", None) or self.population.get_genome_count()
 
     async def _stream_operations(self, phase: IterationPhase, operations: list[Operation]) -> None:
         for operation in operations:
@@ -258,7 +267,7 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
                 state.phase == IterationPhase.REPLACE
                 and state.offspring_population is not None
                 and any(
-                    not g.has_complete_evaluation or g.evaluation_context != expected
+                    not g.is_resolved or (not g.is_pruned and g.evaluation_context != expected)
                     for g in state.offspring_population.population
                 )
             ):
@@ -343,6 +352,9 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         progress = self.progress
         split = progress.context.split if progress.context else "train"
         first_call, first_trial = len(progress.calls), len(progress.trials)
+        evaluated = self._evaluated_population(phase)
+        before = {g.genome_id for g in evaluated.population if g.has_complete_evaluation} if evaluated else set()
+        pruned_before = {g.genome_id for g in evaluated.population if g.is_pruned} if evaluated else set()
         previous = None
         if phase == IterationPhase.EVALUATE_POPULATION and progress.has_complete_population:
             previous = Population([copy(g) for g in self.population.population])
@@ -364,7 +376,7 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
                 self.iteration, touched or self.population, self.budget_manager.completed_operations, phase
             )
             failed.stop_reason = progress.stop_reason or type(error).__name__
-            self._record_phase(failed, started, first_call, first_trial)
+            self._record_phase(failed, started, first_call, first_trial, evaluated, before, pruned_before)
             self._save_checkpoint(failed)
             if isinstance(error, BudgetExceeded):
                 await self.experiment_controller.control_iteration(failed)
@@ -375,12 +387,29 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
             progress.has_complete_population = bool(self.population.population) and all(
                 g.has_complete_evaluation for g in self.population.population
             )
-        self._record_phase(metadata, started, first_call, first_trial)
+        self._record_phase(metadata, started, first_call, first_trial, evaluated, before, pruned_before)
         self._save_checkpoint(metadata)
         await self.experiment_controller.control_iteration(metadata)
         return metadata
 
-    def _record_phase(self, metadata: IterationMetadata, started: float, first_call: int, first_trial: int) -> None:
+    def _evaluated_population(self, phase: IterationPhase) -> Population[P, Inv] | None:
+        """The population an evaluation phase works on, or ``None`` for other phases."""
+        if phase is IterationPhase.EVALUATE_POPULATION:
+            return self.population
+        if phase is IterationPhase.EVALUATE_OFFSPRING:
+            return self._state.offspring_population
+        return None
+
+    def _record_phase(
+        self,
+        metadata: IterationMetadata,
+        started: float,
+        first_call: int,
+        first_trial: int,
+        evaluated: Population[P, Inv] | None,
+        before: set[str],
+        pruned_before: set[str],
+    ) -> None:
         metadata.wall_clock_seconds = time.perf_counter() - started
         metadata.provider_calls = self.progress.calls[first_call:]
         trials = self.progress.trials[first_trial:]
@@ -388,8 +417,13 @@ class Engine(_EvaluationConfig, Generic[P, Inv]):
         metadata.local_count = sum(t.status == "complete" and t.evaluation_id not in judged for t in trials)
         metadata.complete_count = sum(t.status == "complete" for t in trials)
         metadata.interrupted_count = len(trials) - metadata.complete_count
-        if metadata.phase in (IterationPhase.EVALUATE_POPULATION, IterationPhase.EVALUATE_OFFSPRING):
-            metadata.reused_count = max(0, len(metadata.phenotype_states) - len(trials))
+        if evaluated is None:
+            return
+        # A trial is one stage, so reuse is counted in genomes, not in trials.
+        metadata.reused_count = len(before - {t.genome_id for t in trials})
+        newly_pruned = [g for g in evaluated.population if g.is_pruned and g.genome_id not in pruned_before]
+        metadata.pruned_count = len(newly_pruned)
+        metadata.skipped_stages = sum(g.pruned.skipped_stages for g in newly_pruned if g.pruned is not None)
 
     async def _execute_phase(self) -> IterationMetadata[P, Inv]:
         phase = self._state.phase

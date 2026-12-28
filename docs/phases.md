@@ -71,6 +71,24 @@ Reuse keeps a single sample, which may be unusually good or bad for stochastic
 models. The caller must ensure the task, model and scoring setup are unchanged,
 including when resuming a checkpoint. Use full evaluation if they have changed.
 
+### Bounded evaluation
+
+`BoundedEvaluation` extends reuse with early elimination for μ+λ survivor
+selection (`truncation_replacement(k)`). A genome that declares
+`fitness_range = (low, high)` and evaluates in stages (one case per stage, see
+`experiments/case_panel.py`) always knows its *upper bound* `U`, the best final
+fitness it could still reach. Offspring are advanced in batches, highest `U`
+first. When `U` is strictly below `T`, the k-th best complete fitness so far,
+the genome cannot reach the survivors and is marked `PRUNED`; it is never
+given a fitness. A tie is not pruned.
+
+The guarantee is narrow: for fixed stage scores the survivors and their fitness
+equal those of full evaluation. It holds only when the declared range is
+correct (out-of-range scores raise), only for the `truncation_replacement`
+rule, and not for the initial population, which has no one to compete with. With
+any other replacement policy, or a genome without a range, nothing is pruned.
+Savings depend on how tight the range is: a wide range keeps `U` high.
+
 To implement `EvaluationPolicy`, provide `plan(genomes)` returning the subset
 to sample, without mutating the input. Include every genome missing a usable
 result. `Population` runs the plan concurrently and streams completed operations

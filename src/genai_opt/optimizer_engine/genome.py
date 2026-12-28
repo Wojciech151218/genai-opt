@@ -3,18 +3,42 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, Generic, Self
 from uuid import uuid4
 
 from genai_opt.optimizer_engine.budget.manager import finish_operation, operation_scope
-from genai_opt.optimizer_engine.history import EvaluationContext, _active_trial
+from genai_opt.optimizer_engine.history import EvaluationContext, EvaluationStatus, PruneRecord, _active_trial
 from genai_opt.optimizer_engine.operation import Operation, OperationKind
 from genai_opt.optimizer_engine.serialization import serialize_value, type_path
 from genai_opt.optimizer_engine.utils.typevars import Inv, P
 
 _GENOME_REGISTRY: dict[str, type[Genome[Any, Any]]] = {}
+
+_RANGE_TOLERANCE = 1e-9
+
+
+@dataclass
+class StageOutcome:
+    """What one evaluation stage produced, for the trial history.
+
+    Attributes:
+        response: The stage's invocation output.
+        score: The score the stage contributed. For a single stage genome this
+            is the fitness itself.
+        diagnostics: Free-form details such as which rubric parts fired.
+    """
+
+    response: Any = None
+    score: float | None = None
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+
+Emit = Callable[[Operation], Awaitable[None]]
 
 
 class Genome(ABC, Generic[P, Inv]):
@@ -38,6 +62,12 @@ class Genome(ABC, Generic[P, Inv]):
     """
 
     genome_type: ClassVar[str | None] = None
+    fitness_range: ClassVar[tuple[float, float] | None] = None
+    """Declared inclusive bounds of the fitness, or ``None`` when unknown.
+
+    A declared range is what makes early elimination safe, so it is enforced: a
+    score outside it raises instead of silently invalidating the elimination.
+    """
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -54,6 +84,7 @@ class Genome(ABC, Generic[P, Inv]):
         self.evaluation_context: EvaluationContext | None = None
         self._evaluation: float | None = None
         self._invocation: Inv | None = None
+        self._pruned: PruneRecord | None = None
 
     def to_json(self) -> dict[str, Any]:
         """Serialize this genome for a checkpoint.
@@ -73,6 +104,7 @@ class Genome(ABC, Generic[P, Inv]):
             "evaluation_context": serialize_value(self.evaluation_context),
             "evaluation": self._evaluation,
             "invocation": serialize_value(self._invocation),
+            "pruned": self._pruned.model_dump(mode="json") if self._pruned is not None else None,
         }
 
     def snapshot_phenotype(self) -> Any:
@@ -152,6 +184,8 @@ class Genome(ABC, Generic[P, Inv]):
         if evaluation is not None:
             self._set_evaluation(float(evaluation))
             self._evaluated_variant = data.get("evaluated_variant")
+        if data.get("pruned") is not None:
+            self._pruned = PruneRecord.model_validate(data["pruned"])
 
     @property
     def invocation(self) -> Inv:
@@ -169,8 +203,11 @@ class Genome(ABC, Generic[P, Inv]):
         """This genome's fitness, where higher is better.
 
         Raises:
-            ValueError: If this genome has not been evaluated yet.
+            ValueError: If this genome has not been evaluated yet, or was pruned
+                before a fitness existed.
         """
+        if self._pruned is not None:
+            raise ValueError("Genome was pruned before it was fully evaluated")
         if self._evaluation is None:
             raise ValueError("Genome has not been evaluated")
         return self._evaluation
@@ -185,6 +222,84 @@ class Genome(ABC, Generic[P, Inv]):
         """Whether the current invocation and its fitness are both available."""
         return self._invocation is not None and self.has_evaluation and self._evaluated_variant == self.variant()
 
+    @property
+    def is_pruned(self) -> bool:
+        """Whether evaluation stopped early because this genome could not qualify."""
+        return self._pruned is not None
+
+    @property
+    def pruned(self) -> PruneRecord | None:
+        """The elimination record, if this genome was pruned."""
+        return self._pruned
+
+    @property
+    def is_resolved(self) -> bool:
+        """Whether no further evaluation is needed: complete or pruned."""
+        return self._pruned is not None or self.has_complete_evaluation
+
+    @property
+    def evaluation_status(self) -> EvaluationStatus:
+        """Pending, partial, complete or pruned."""
+        if self._pruned is not None:
+            return EvaluationStatus.PRUNED
+        if self.has_complete_evaluation:
+            return EvaluationStatus.COMPLETE
+        return EvaluationStatus.PARTIAL if self.stages_done() > 0 else EvaluationStatus.PENDING
+
+    @property
+    def stage_count(self) -> int:
+        """How many stages a complete evaluation consists of. One by default."""
+        return 1
+
+    def stages_done(self) -> int:
+        """Stages finished in the evaluation currently in progress."""
+        return 1 if self.has_complete_evaluation else 0
+
+    def next_case_id(self) -> str | None:
+        """Identifier of the case the next stage will run, if stages are per case."""
+        return None
+
+    @property
+    def has_pending_stage(self) -> bool:
+        """Whether another stage must run before this genome has a fitness."""
+        return not self.is_resolved
+
+    def evaluation_bounds(self) -> tuple[float, float]:
+        """Lowest and highest fitness this genome can still end up with.
+
+        Without a declared :attr:`fitness_range` nothing is known, so the upper
+        bound is infinite and the genome can never be pruned.
+        """
+        if self.has_complete_evaluation:
+            return self.evaluation, self.evaluation
+        low, high = self.fitness_range or (-math.inf, math.inf)
+        return low, high
+
+    def _prune(self, record: PruneRecord) -> None:
+        self._pruned = record
+
+    def _clear_partial(self) -> None:
+        """Drop stage results of an unfinished evaluation. Replace, never mutate in place."""
+
+    def _begin_evaluation(self) -> None:
+        """Start a fresh evaluation from scratch, discarding any earlier score."""
+        self.reset_evaluation()
+
+    async def _advance(self, emit: Emit) -> StageOutcome:
+        """Run the next evaluation stage. A plain genome has exactly one: invoke, then score."""
+        trial = _active_trial.get()
+        invocation = await self._invoke()
+        if trial is not None:
+            trial.invocation_id = str(invocation.id)
+            trial.response = serialize_value(invocation.value)
+            trial.status = "invoked"
+        await emit(invocation)
+        evaluation = await self._evaluate()
+        if trial is not None:
+            trial.evaluation_id = str(evaluation.id)
+        await emit(evaluation)
+        return StageOutcome(response=invocation.value, score=evaluation.value, diagnostics=evaluation.diagnostics)
+
     def reset_invocations(self) -> None:
         """Forget the stored invocation result."""
         self._invocation = None
@@ -195,11 +310,19 @@ class Genome(ABC, Generic[P, Inv]):
         self._invocation = invocation
 
     def reset_evaluation(self) -> None:
-        """Forget the stored fitness."""
+        """Forget the stored fitness, any elimination and unfinished stage results."""
         self._evaluation = None
         self._evaluated_variant = None
+        self._pruned = None
+        self._clear_partial()
+
+    def _check_range(self, value: float, what: str = "fitness") -> None:
+        bounds = self.fitness_range
+        if bounds is not None and not bounds[0] - _RANGE_TOLERANCE <= value <= bounds[1] + _RANGE_TOLERANCE:
+            raise ValueError(f"{what} {value} is outside the declared fitness_range {bounds}")
 
     def _set_evaluation(self, value: float) -> None:
+        self._check_range(value)
         self._evaluation = value
         self._evaluated_variant = self.variant()
 

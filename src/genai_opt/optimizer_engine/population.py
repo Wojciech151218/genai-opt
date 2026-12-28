@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import Any, Generic
 
 from genai_opt.optimizer_engine.budget import BudgetExceeded
@@ -62,7 +62,12 @@ class Population(Generic[P, Inv]):
             lambda_function(genome)
 
     async def evaluate_population(
-        self, *, skip_evaluated: bool = False, evaluation_policy: EvaluationPolicy | None = None
+        self,
+        *,
+        skip_evaluated: bool = False,
+        evaluation_policy: EvaluationPolicy | None = None,
+        incumbents: Sequence[Genome[P, Inv]] | None = None,
+        survivors: int | None = None,
     ) -> list[Operation]:
         """Invoke and evaluate genomes, returning all operations at once.
 
@@ -72,8 +77,15 @@ class Population(Generic[P, Inv]):
         Args:
             skip_evaluated: Shorthand for using ``ReuseEvaluation``.
             evaluation_policy: Selects the genomes to invoke and score.
+            incumbents: Complete genomes this population competes with.
+            survivors: How many genomes the competition keeps.
         """
-        stream = self.evaluate_population_stream(skip_evaluated=skip_evaluated, evaluation_policy=evaluation_policy)
+        stream = self.evaluate_population_stream(
+            skip_evaluated=skip_evaluated,
+            evaluation_policy=evaluation_policy,
+            incumbents=incumbents,
+            survivors=survivors,
+        )
         return [operation async for operation in stream]
 
     async def evaluate_population_stream(
@@ -84,11 +96,19 @@ class Population(Generic[P, Inv]):
         progress: RunProgress | None = None,
         iteration: int = 0,
         phase: str = "evaluate_population",
+        incumbents: Sequence[Genome[P, Inv]] | None = None,
+        survivors: int | None = None,
     ) -> AsyncIterator[Operation]:
         """Yield each selected genome's invocation and evaluation as they complete.
 
         A genome begins evaluation immediately after its own invocation. Other
         genomes continue invoking or evaluating concurrently.
+
+        A policy with a ``rounds`` method (a stepped policy) is asked for one
+        batch at a time and gets to look at the results of the previous batch
+        before choosing the next. Each batch advances its genomes by a single
+        stage. Any other policy plans once and every selected genome runs to
+        completion.
 
         Args:
             skip_evaluated: Reuse stored invocation and fitness pairs.
@@ -97,9 +117,13 @@ class Population(Generic[P, Inv]):
             progress: Optional run ledger for recording individual samples.
             phase: Name of the active evaluation phase.
             iteration: Generation index for the recorded samples.
+            incumbents: Complete genomes this population competes with, offered
+                to stepped policies. A pruning policy needs them.
+            survivors: How many genomes survive the competition with
+                ``incumbents``. ``None`` means no elimination is allowed.
 
         Yields:
-            Two operations per evaluated genome, an invoke followed by an
+            Two operations per evaluated stage, an invoke followed by an
             evaluate, in completion order rather than population order.
 
         Raises:
@@ -107,61 +131,83 @@ class Population(Generic[P, Inv]):
             BaseException: The first error raised by any genome. Remaining tasks
                 are cancelled before it propagates.
         """
-        operations: asyncio.Queue[Operation | BaseException | None] = asyncio.Queue()
-
         policy = _resolve_policy(evaluation_policy, skip_evaluated)
         if progress is not None:
             for genome in self.population:
                 if genome.evaluation_context != progress.context:
                     genome.reset_evaluation()
                     genome.evaluation_context = progress.context
-        genomes_to_evaluate = policy.plan(self.population)
 
-        async def invoke_and_evaluate(genome: Genome[P, Inv]) -> None:
+        batches: Iterator[Sequence[Genome[P, Inv]]]
+        stepped = hasattr(policy, "rounds")
+        if stepped:
+            batches = policy.rounds(  # type: ignore[attr-defined]
+                self.population, phase=phase, iteration=iteration, incumbents=incumbents or (), survivors=survivors
+            )
+        else:
+            batches = iter([list(policy.plan(self.population))])
+
+        for batch in batches:
+            async for operation in self._run_batch(batch, not stepped, progress, iteration, phase):
+                yield operation
+
+    async def _run_batch(
+        self,
+        genomes: Sequence[Genome[P, Inv]],
+        to_completion: bool,
+        progress: RunProgress | None,
+        iteration: int,
+        phase: str,
+    ) -> AsyncIterator[Operation]:
+        queue: asyncio.Queue[Operation | BaseException | None] = asyncio.Queue()
+
+        async def emit(operation: Operation) -> None:
+            await queue.put(operation)
+
+        async def run(genome: Genome[P, Inv]) -> None:
             trial = None
             try:
-                if progress is not None:
-                    case_id = progress.context.task_id if progress.context else "default"
-                    trial = Trial(
-                        genome_id=genome.genome_id,
-                        case_id=case_id,
-                        iteration=iteration,
-                        phase=phase,
-                        variant=genome.variant(),
-                        attempt=1
-                        + sum(t.genome_id == genome.genome_id and t.case_id == case_id for t in progress.trials),
-                    )
-                    progress.trials.append(trial)
-                    _active_trial.set(trial)
-                invocation = await genome._invoke()
-                if trial is not None:
-                    trial.invocation_id = str(invocation.id)
-                    trial.response = serialize_value(invocation.value)
-                    trial.status = "invoked"
-                await operations.put(invocation)
-                evaluation = await genome._evaluate()
-                if trial is not None:
-                    trial.evaluation_id = str(evaluation.id)
-                    trial.score = evaluation.value
-                    trial.diagnostics = evaluation.diagnostics
-                    trial.status = "complete"
-                await operations.put(evaluation)
+                if to_completion:
+                    genome._begin_evaluation()
+                while True:
+                    trial = None
+                    if progress is not None:
+                        case_id = genome.next_case_id() or (progress.context.task_id if progress.context else "default")
+                        trial = Trial(
+                            genome_id=genome.genome_id,
+                            case_id=case_id,
+                            iteration=iteration,
+                            phase=phase,
+                            variant=genome.variant(),
+                            attempt=1
+                            + sum(t.genome_id == genome.genome_id and t.case_id == case_id for t in progress.trials),
+                        )
+                        progress.trials.append(trial)
+                        _active_trial.set(trial)
+                    outcome = await genome._advance(emit)
+                    if trial is not None:
+                        trial.response = serialize_value(outcome.response)
+                        trial.score = outcome.score
+                        trial.diagnostics = outcome.diagnostics
+                        trial.status = "complete"
+                    if not to_completion or not genome.has_pending_stage:
+                        break
             except BaseException as error:
-                if trial is not None:
+                if trial is not None and trial.status != "complete":
                     trial.status = (
                         "interrupted" if isinstance(error, (asyncio.CancelledError, BudgetExceeded)) else "failed"
                     )
                     trial.diagnostics = {"error_type": type(error).__name__}
-                await operations.put(error)
+                await queue.put(error)
             finally:
-                operations.put_nowait(None)
+                queue.put_nowait(None)
 
-        tasks = [asyncio.create_task(invoke_and_evaluate(genome)) for genome in genomes_to_evaluate]
+        tasks = [asyncio.create_task(run(genome)) for genome in genomes]
         try:
             remaining = len(tasks)
-            denied = None
+            denied: BaseException | None = None
             while remaining:
-                operation = await operations.get()
+                operation = await queue.get()
                 if operation is None:
                     remaining -= 1
                     continue
