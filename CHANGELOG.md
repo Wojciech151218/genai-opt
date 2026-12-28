@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   elitist replacement, and μ+λ truncation replacement.
 - `EvaluationPolicy`, `FullEvaluation` and `ReuseEvaluation` for scheduling
   both evaluation phases through `Engine`, `ExperimentBuilder` or `Population`.
+- **Database Explorer analytics charts.** Added an `Inspector` / `Analytics` mode
+  toggle and five interactive, dependency-free SVG charts (`Fitness Convergence`,
+  `Token Usage`, `Phase Duration`, `Population Distribution`, and
+  `Efficiency Curve`) synchronized with the checkpoint timeline across both
+  dashboard styles and themes.
+- **Analytics ZIP export.** Added an `Export ZIP` action in `Database Explorer`
+  that downloads `<experiment_id>.zip` with standalone `.svg` files (`svg/`) and
+  `.csv` datasets (`csv/`) for all five analytics charts directly in the browser.
 
 - Stable `genome_id`, `parent_ids`, operator and generation for every candidate,
   exposed through checkpoints, SQLite history and the WebSocket stream.
@@ -60,19 +68,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the old score, and copied offspring no longer inherit a parent's result.
 - The haiku runner reuses the checkpointed theme instead of drawing a new one when
   a run is resumed. SQLite connections are closed after every query.
-- **Database Explorer analytics charts.** Added an `Inspector` / `Analytics` mode
-  toggle and five interactive, dependency-free SVG charts (`Fitness Convergence`,
-  `Token Usage`, `Phase Duration`, `Population Distribution`, and
-  `Efficiency Curve`) synchronized with the checkpoint timeline across both
-  dashboard styles and themes.
-- **Analytics ZIP export.** Added an `Export ZIP` action in `Database Explorer`
-  that downloads `<experiment_id>.zip` with standalone `.svg` files (`svg/`) and
-  `.csv` datasets (`csv/`) for all five analytics charts directly in the browser.
-- **Synthetic data generation experiment (`experiments/synthetic_data_experiment.py`).**
-  Evolves LLM system prompts for generating constrained, diverse synthetic
-  e-commerce transaction batches with anomaly labels, evaluated via a hybrid
-  fitness function combining zero-token deterministic scoring/gating with a
-  structured LLM realism judge.
 
 ### Changed
 
