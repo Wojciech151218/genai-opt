@@ -89,6 +89,22 @@ rule, and not for the initial population, which has no one to compete with. With
 any other replacement policy, or a genome without a range, nothing is pruned.
 Savings depend on how tight the range is: a wide range keeps `U` high.
 
+### Adaptive repeats
+
+`AdaptiveEvaluation` is a separate method for stochastic scores; it does not
+combine with `BoundedEvaluation` and gives **no** guarantee of the same TOP-K.
+Every candidate gets one sample per case of the shared panel. With
+`truncation_replacement(k)` the policy then looks at the boundary between the k-th
+and the (k+1)-th mean score and gives one more sample of the same case to each
+genome (parents included) that is within `window` points plus its standard error of
+that boundary. The best `leader_count` genomes get at least `leader_min_samples` of
+every case. No case is sampled more than `max_samples` times, a phase runs at most
+`max_rounds` rounds and optionally `max_extra_samples` extra samples. The standard
+error pools the within-case variance of repeated samples and never assumes zero
+variance after a single one. Each extra sample records why it was taken
+(`reason`, score, boundary, standard error), in its trial and in the policy's
+`decisions`. The control is a panel with uniform `repeats` and `ReuseEvaluation`.
+
 To implement `EvaluationPolicy`, provide `plan(genomes)` returning the subset
 to sample, without mutating the input. Include every genome missing a usable
 result. `Population` runs the plan concurrently and streams completed operations

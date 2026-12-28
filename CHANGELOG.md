@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offspring as soon as its upper bound is strictly below the k-th best complete
   fitness. Genomes declare a `fitness_range` and may evaluate in stages;
   eliminated genomes get the `PRUNED` status and a `PruneRecord`, never a score.
+- `AdaptiveEvaluation`: after one sample per case, gives extra samples of the same
+  case to the candidates near the survivor boundary and to the leader, within
+  per-case, per-phase and budget limits, and records the reason for each one. Panel
+  genomes can take extra samples; fitness stays the equal-weight mean of case means.
 - Example `experiments/case_panel.py` (fixed case panel, repeats averaged within a
   case and cases weighted equally, service errors never counted as zero) and
   `experiments/syllables.py` (CMU dictionary with a spelling fallback).
