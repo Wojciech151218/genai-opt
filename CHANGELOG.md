@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The synthetic-transactions fitness is `D + J`: a free local part `D` in [0, 70]
+  and a judge part `J` in [0, 30]; both are exported as diagnostics, the judge is
+  routed through the usage accounting, and `build_synthetic_panel_experiment`
+  scores scenario panels in two stages (local, then judge) so `BoundedEvaluation`
+  can skip a judge call with `U = D + 30`. Scenario families are split into
+  train, validation and test; the haiku example has 10/5/15 themes.
 - The haiku example scores 0-100: a weighted rubric (poetic quality 40%, cultural
   relevance 30%, theme fit 20%, originality 10%) given the topic, and a wrong
   syllable pattern scores 0 without calling the judge. The optional `haiku` extra
@@ -50,6 +56,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the old score, and copied offspring no longer inherit a parent's result.
 - The haiku runner reuses the checkpointed theme instead of drawing a new one when
   a run is resumed. SQLite connections are closed after every query.
+- **Database Explorer analytics charts.** Added an `Inspector` / `Analytics` mode
+  toggle and five interactive, dependency-free SVG charts (`Fitness Convergence`,
+  `Token Usage`, `Phase Duration`, `Population Distribution`, and
+  `Efficiency Curve`) synchronized with the checkpoint timeline across both
+  dashboard styles and themes.
+- **Analytics ZIP export.** Added an `Export ZIP` action in `Database Explorer`
+  that downloads `<experiment_id>.zip` with standalone `.svg` files (`svg/`) and
+  `.csv` datasets (`csv/`) for all five analytics charts directly in the browser.
+- **Synthetic data generation experiment (`experiments/synthetic_data_experiment.py`).**
+  Evolves LLM system prompts for generating constrained, diverse synthetic
+  e-commerce transaction batches with anomaly labels, evaluated via a hybrid
+  fitness function combining zero-token deterministic scoring/gating with a
+  structured LLM realism judge.
 
 ### Changed
 
