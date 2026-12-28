@@ -60,8 +60,40 @@ def elitist_replacement(elite_count: int) -> T.ReplacementPolicy:
     return replace
 
 
+class TruncationReplacement:
+    """Keep the best ``population_size`` genomes of parents and offspring (μ+λ).
+
+    Pruned genomes are skipped: they were proven unable to qualify, so they have
+    no fitness and are never candidates. The ``survivor_rule`` and
+    ``survivor_count`` attributes tell an evaluation policy how many survive,
+    which is what makes early elimination safe.
+    """
+
+    survivor_rule = "truncation"
+
+    def __init__(self, population_size: int | None = None):
+        if population_size is not None and population_size <= 0:
+            raise ValueError("population_size must be positive")
+        self.survivor_count = population_size
+
+    def __call__(self, current: T.Population, offspring: T.Population) -> T.Population:
+        """Return the survivors, best first."""
+        target_size = self.survivor_count if self.survivor_count is not None else current.get_genome_count()
+        candidates = [g for g in current.population + offspring.population if not g.is_pruned]
+        if len(candidates) < target_size:
+            raise ValueError("combined populations do not contain enough genomes")
+        try:
+            survivors = sorted(candidates, key=lambda genome: genome.evaluation, reverse=True)[:target_size]
+        except ValueError as error:
+            raise ValueError("replacement requires every parent and offspring to be evaluated") from error
+        return Population(survivors)
+
+
 def truncation_replacement(population_size: int | None = None) -> T.ReplacementPolicy:
     """Select the highest-fitness genomes from parents and offspring (μ+λ).
+
+    Genomes pruned by :class:`~genai_opt.optimizer_engine.evaluation_policy.BoundedEvaluation`
+    are ignored.
 
     Args:
         population_size: Number of survivors. Defaults to the current population
@@ -74,18 +106,4 @@ def truncation_replacement(population_size: int | None = None) -> T.ReplacementP
         ValueError: If ``population_size`` is not positive, there are not enough
             candidates, or any candidate is unevaluated.
     """
-    if population_size is not None and population_size <= 0:
-        raise ValueError("population_size must be positive")
-
-    def replace(current: T.Population, offspring: T.Population) -> T.Population:
-        target_size = population_size if population_size is not None else current.get_genome_count()
-        candidates = current.population + offspring.population
-        if len(candidates) < target_size:
-            raise ValueError("combined populations do not contain enough genomes")
-        try:
-            survivors = sorted(candidates, key=lambda genome: genome.evaluation, reverse=True)[:target_size]
-        except ValueError as error:
-            raise ValueError("replacement requires every parent and offspring to be evaluated") from error
-        return Population(survivors)
-
-    return replace
+    return TruncationReplacement(population_size)

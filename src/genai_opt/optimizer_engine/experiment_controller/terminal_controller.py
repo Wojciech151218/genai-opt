@@ -118,6 +118,11 @@ class TerminalController(ExperimentController):
 
         paused = f" {_YELLOW}PAUSED{_RESET}" if self.is_paused() else ""
         usage = iteration_metadata.usage
+        pruned = (
+            f"pruned={iteration_metadata.pruned_count} skipped_stages={iteration_metadata.skipped_stages} "
+            if iteration_metadata.pruned_count
+            else ""
+        )
         price = f"${iteration_metadata.total_cost:.6f}" if usage.cost_complete else "unknown"
         tokens = str(iteration_metadata.total_tokens) if usage.usage_complete else "unknown"
         print(
@@ -127,6 +132,7 @@ class TerminalController(ExperimentController):
             f"{fitness_summary} "
             f"ops={len(iteration_metadata.operations)} "
             f"calls={usage.calls} tokens={tokens} cost={price} "
+            f"{pruned}"
             f"wall={iteration_metadata.wall_clock_seconds:.4f}s "
             f"ops_time={iteration_metadata.total_duration_seconds:.4f}s"
             f"{paused}"

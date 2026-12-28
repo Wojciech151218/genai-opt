@@ -39,7 +39,13 @@ def default_reply(schema: type[BaseModel]) -> BaseModel:
     if schema is HaikuOutput:
         return VALID_HAIKU
     if schema is HaikuEvaluation:
-        return HaikuEvaluation(cultural_reference=["hanami", "kigo"], significance=60)
+        return HaikuEvaluation(
+            cultural_reference=["hanami", "kigo"],
+            poetic_quality=60,
+            cultural_relevance=60,
+            theme_fit=60,
+            originality=60,
+        )
     if schema is SystemPromptMutation:
         return SystemPromptMutation(system_prompt="Write a haiku steeped in seasonal tradition.")
     if schema is EvaluationScore:

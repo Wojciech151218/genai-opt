@@ -95,6 +95,8 @@ class WebSocketExperimentController(ExperimentController):
                 "parent_ids": state.parent_ids,
                 "operator_name": state.operator_name,
                 "generation_created": state.generation_created,
+                "status": state.evaluation_status,
+                "pruned": state.pruned,
                 "phenotype": self._serialize_phenotype(state.phenotype),
                 "fitness": state.fitness,
                 "invocation": serialize_value(state.invocation),

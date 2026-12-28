@@ -37,6 +37,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ExperimentBudget` and `BudgetManager`: call, token, cost and concurrency limits
   enforced by reserving before dispatch (`tracked_ainvoke` / `tracked_invoke`),
   with per-split allocations. A budget stop keeps the last complete generation.
+- `BoundedEvaluation`: with μ+λ truncation replacement, stops evaluating an
+  offspring as soon as its upper bound is strictly below the k-th best complete
+  fitness. Genomes declare a `fitness_range` and may evaluate in stages;
+  eliminated genomes get the `PRUNED` status and a `PruneRecord`, never a score.
+- Example `experiments/case_panel.py` (fixed case panel, repeats averaged within a
+  case and cases weighted equally, service errors never counted as zero) and
+  `experiments/syllables.py` (CMU dictionary with a spelling fallback).
+
+### Changed
+
+- The haiku example scores 0-100: a weighted rubric (poetic quality 40%, cultural
+  relevance 30%, theme fit 20%, originality 10%) given the topic, and a wrong
+  syllable pattern scores 0 without calling the judge. The optional `haiku` extra
+  installs `cmudict`.
 
 ### Fixed
 

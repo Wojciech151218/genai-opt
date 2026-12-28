@@ -139,7 +139,7 @@ def test_policy_state_and_variance_survive_resume(tmp_path):
     assert second.evaluation_policy.visits == 2
     second.run()
     stats = second.progress.stats(second.population.population[0].genome_id, "haiku")
-    assert stats.count == 2 and stats.mean == 120 and stats.variance == 0
+    assert stats.count == 2 and stats.mean == 60 and stats.variance == 0
     assert second.evaluation_policy.visits == 4
 
 

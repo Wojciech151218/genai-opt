@@ -57,7 +57,9 @@ Issues = "https://github.com/Wojciech151218/genai-opt/issues"
 Changelog = "https://github.com/Wojciech151218/genai-opt/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
+haiku = ["cmudict>=1.0"]
 dev = [
+    "cmudict>=1.0",
     "pytest>=7.0",
     "ruff>=0.15.20",
     "pytest-cov>=4.0",

@@ -13,6 +13,8 @@ from langchain_core.messages import HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
+from experiments.case_panel import Case, CasePanel, PanelPromptGenome
+from experiments.syllables import SYLLABLE_BACKEND, line_can_have_syllables
 from genai_opt.adapters.simple_system_prompt_genome import (
     SimpleSystemPromptGenome,
     SimpleSystemPromptPhenotype,
@@ -42,6 +44,7 @@ from genai_opt.optimizer_engine import (
     tournament_selection,
 )
 from genai_opt.optimizer_engine.budget import ExperimentBudget, PriceBook, tracked_ainvoke
+from genai_opt.optimizer_engine.evaluation_policy import EvaluationPolicy
 
 DEFAULT_ITERATIONS = 5
 DEFAULT_MUTATION_RATE = 0.35
@@ -115,13 +118,25 @@ Prompt B:
 
 Return one unified system prompt."""
 
-EVALUATE_PROMPT = """\
-You are a haiku judge.
+RUBRIC_VERSION = "haiku-rubric-v2"
+RUBRIC_WEIGHTS = {
+    "poetic_quality": 0.4,
+    "cultural_relevance": 0.3,
+    "theme_fit": 0.2,
+    "originality": 0.1,
+}
+FITNESS_RANGE = (0.0, 100.0)
 
-Score the candidate on:
-- Poetic quality (imagery, rhythm, restraint)
-- Cultural significance (kigo, tradition, aesthetics, specific cultural context)
-"""
+EVALUATE_PROMPT = """\
+You are a haiku judge. The poem was written for a given topic.
+
+Give every criterion an integer from 0 to 100:
+- poetic_quality: imagery, rhythm, restraint
+- cultural_relevance: authentic kigo, tradition and aesthetics of Japanese culture
+- theme_fit: how well the poem answers the stated topic
+- originality: freshness, rather than cliche nature verse
+
+Also list the cultural references you recognise. Judge only the poem."""
 
 
 class HaikuOutput(BaseModel):
@@ -134,64 +149,67 @@ class HaikuEvaluation(BaseModel):
     cultural_reference: list[str] = Field(
         description="List of the Japanese tradition, festival, aesthetic, or symbol referenced"
     )
-    significance: int = Field(
-        description="Your judgement of the cultural significance of the haiku from 0 to 100",
-        ge=0,
-        le=100,
-    )
+    poetic_quality: int = Field(description="Imagery, rhythm and restraint, 0 to 100", ge=0, le=100)
+    cultural_relevance: int = Field(description="Authenticity of the cultural context, 0 to 100", ge=0, le=100)
+    theme_fit: int = Field(description="How well the poem fits the stated topic, 0 to 100", ge=0, le=100)
+    originality: int = Field(description="Freshness of the poem, 0 to 100", ge=0, le=100)
 
 
-_VOWEL_GROUPS = re.compile(r"[aeiouy]+", re.IGNORECASE)
-_NON_LETTER = re.compile(r"[^a-z']")
-
-
-def _count_word_syllables(word: str) -> int:
-    word = _NON_LETTER.sub("", word.lower())
-    if not word:
-        return 0
-
-    count = len(_VOWEL_GROUPS.findall(word))
-    if word.endswith("e") and count > 1:
-        count -= 1
-    return max(count, 1)
-
-
-def _count_line_syllables(line: str) -> int:
-    return sum(_count_word_syllables(word) for word in line.split())
+def rubric_score(evaluation: HaikuEvaluation) -> float:
+    """Weighted 0-100 fitness from the four judged criteria."""
+    return sum(weight * getattr(evaluation, name) for name, weight in RUBRIC_WEIGHTS.items())
 
 
 def _is_valid_haiku_structure(invocation: HaikuOutput) -> bool:
     return (
-        _count_line_syllables(invocation.line_one) == 5
-        and _count_line_syllables(invocation.line_two) == 7
-        and _count_line_syllables(invocation.line_three) == 5
+        line_can_have_syllables(invocation.line_one, 5)
+        and line_can_have_syllables(invocation.line_two, 7)
+        and line_can_have_syllables(invocation.line_three, 5)
     )
+
+
+_THEME_IN_TASK = re.compile(r"Write a haiku about (.+?)\. The poem should")
+
+
+def haiku_theme(task: HumanMessage) -> str:
+    """The topic of a task built by :func:`build_haiku_task_message`."""
+    text = str(task.content)
+    match = _THEME_IN_TASK.search(text)
+    return match.group(1) if match else text
 
 
 def evaluate_haiku_function(
     llm: BaseChatModel,
+    theme: str | None = None,
 ) -> Callable[[HaikuOutput], Awaitable[float | AdapterResult[float]]]:
+    """Score a haiku from 0 to 100. A wrong syllable pattern scores 0 without a judge call."""
+
     async def evaluate(invocation: HaikuOutput) -> float | AdapterResult[float]:
         if not _is_valid_haiku_structure(invocation):
-            return AdapterResult(0.0, diagnostics={"valid_structure": False})
+            return AdapterResult(0.0, diagnostics={"valid_structure": False, "syllable_backend": SYLLABLE_BACKEND})
 
         haiku = f"{invocation.line_one}\n{invocation.line_two}\n{invocation.line_three}"
         prompt_template = ChatPromptTemplate.from_messages(
             [
                 ("system", EVALUATE_PROMPT),
-                ("human", "{haiku}"),
+                ("human", "Topic: {topic}\n\nPoem:\n{haiku}"),
             ]
         )
         structured_llm = llm.with_structured_output(HaikuEvaluation, include_raw=True)
-        result = await tracked_ainvoke(llm, prompt_template | structured_llm, {"haiku": haiku})
+        result = await tracked_ainvoke(
+            llm, prompt_template | structured_llm, {"haiku": haiku, "topic": theme or "any Japanese cultural theme"}
+        )
         evaluation = extract_parsed(result)
-        score = float(len(evaluation.cultural_reference) * evaluation.significance)
         return AdapterResult(
-            score,
+            rubric_score(evaluation),
             raw=result,
             diagnostics={
                 "valid_structure": True,
-                "significance": evaluation.significance,
+                "syllable_backend": SYLLABLE_BACKEND,
+                "poetic_quality": evaluation.poetic_quality,
+                "cultural_relevance": evaluation.cultural_relevance,
+                "theme_fit": evaluation.theme_fit,
+                "originality": evaluation.originality,
                 "reference_count": len(evaluation.cultural_reference),
             },
         )
@@ -222,7 +240,7 @@ def create_haiku_genome(
         phenotype=phenotype,
         invocation_schema=HaikuOutput,
         invoke_function=invoke_task_message_function(task, HaikuOutput),
-        evaluate_function=evaluate_haiku_function(llm),
+        evaluate_function=evaluate_haiku_function(llm, haiku_theme(task)),
         mutate_function=mutate_prompt_function(MUTATE_PROMPT, llm),
         crossover_function=crossover_prompt_function(CROSSOVER_PROMPT, llm),
     )
@@ -236,7 +254,7 @@ def haiku_checkpoint_restore_context(
     return {
         "invocation_schema": HaikuOutput,
         "invoke_function": invoke_task_message_function(task_message, HaikuOutput),
-        "evaluate_function": evaluate_haiku_function(llm),
+        "evaluate_function": evaluate_haiku_function(llm, haiku_theme(task_message)),
         "mutate_function": mutate_prompt_function(MUTATE_PROMPT, llm),
         "crossover_function": crossover_prompt_function(CROSSOVER_PROMPT, llm),
         "llm": llm,
@@ -257,6 +275,107 @@ def create_initial_population(
     )
 
 
+def haiku_panel(
+    split: str = "train",
+    *,
+    repeats: int = 1,
+    themes: tuple[str, ...] = CULTURAL_THEMES,
+) -> CasePanel:
+    """A fixed panel with one case per cultural theme. Every candidate sees the same themes."""
+    cases = tuple(Case(case_id=f"theme-{n}", text=theme, group=theme) for n, theme in enumerate(themes))
+    return CasePanel(name="haiku-themes", split=split, cases=cases, repeats=repeats, version=RUBRIC_VERSION)  # type: ignore[arg-type]
+
+
+def create_haiku_panel_genome(
+    llm: BaseChatModel,
+    system_prompt: SystemPrompt,
+    panel: CasePanel,
+) -> PanelPromptGenome:
+    """A haiku prompt scored on every theme of ``panel`` (cases weigh equally)."""
+    return PanelPromptGenome(
+        SimpleSystemPromptPhenotype(system_prompt=system_prompt, llm=llm),
+        **haiku_panel_functions(llm, panel),
+    )
+
+
+def haiku_panel_functions(llm: BaseChatModel, panel: CasePanel) -> dict[str, Any]:
+    """Collaborators of a panel genome, also needed to restore one from a checkpoint."""
+
+    async def invoke(phenotype: SimpleSystemPromptPhenotype, case: Case):
+        return await invoke_task_message_function(build_haiku_task_message(case.text), HaikuOutput)(phenotype)
+
+    async def evaluate(invocation: HaikuOutput, case: Case):
+        return await evaluate_haiku_function(llm, case.text)(invocation)
+
+    return {
+        "panel": panel,
+        "case_invoke_function": invoke,
+        "case_evaluate_function": evaluate,
+        "mutate_function": mutate_prompt_function(MUTATE_PROMPT, llm),
+        "crossover_function": crossover_prompt_function(CROSSOVER_PROMPT, llm),
+    }
+
+
+def _panel_context(llm: BaseChatModel, panel: CasePanel) -> EvaluationContext:
+    config = llm_to_config(llm)
+    return EvaluationContext(
+        task_id=f"haiku-panel-{panel.fingerprint()}",
+        task_text=" | ".join(case.text for case in panel.cases),
+        dataset_version=panel.version,
+        split=panel.split,
+        model=config.get("model", llm._llm_type),
+        temperature=config.get("temperature"),
+        max_tokens=config.get("max_tokens"),
+        judge=config.get("model", llm._llm_type),
+        rubric_version=f"{RUBRIC_VERSION}+{SYLLABLE_BACKEND}",
+        schema_version="HaikuOutput-v1",
+    )
+
+
+def build_haiku_panel_experiment(
+    llm: BaseChatModel,
+    *,
+    panel: CasePanel | None = None,
+    iterations: int = DEFAULT_ITERATIONS,
+    mutation_rate: float = DEFAULT_MUTATION_RATE,
+    population_size: int = DEFAULT_POPULATION_SIZE,
+    checkpoint_dir: str | Path | None = None,
+    budget: ExperimentBudget | None = None,
+    prices: PriceBook | None = None,
+    evaluation_policy: EvaluationPolicy | None = None,
+    replacement_policy: ReplacementPolicy | None = None,
+) -> ExperimentBuilder[SimpleSystemPromptPhenotype, Any]:
+    """Assemble a panel experiment: every genome is scored on the same themes.
+
+    Combine ``BoundedEvaluation()`` with ``truncation_replacement(k)`` to skip
+    themes for candidates that provably cannot reach the survivors.
+    """
+    panel = panel or haiku_panel()
+    functions = haiku_panel_functions(llm, panel)
+    return ExperimentBuilder(
+        evaluation_context=_panel_context(llm, panel),
+        budget=budget,
+        prices=prices,
+        inital_population_strategy=cycle_seeds_initial_population_strategy(
+            SEED_SYSTEM_PROMPTS,
+            lambda seed: PanelPromptGenome(
+                SimpleSystemPromptPhenotype(system_prompt=seed, llm=llm),
+                **functions,
+            ),
+            population_size=population_size,
+        ),
+        convergence_criterion=iteration_limited_convergence(iterations),
+        mutation_policy=random_mutation(mutation_rate),
+        reproduction_policy=ReproductionPolicy(generational_reproduction(population_size), tournament_selection),
+        checkpointer=FilesystemCheckpointer(checkpoint_dir, restore_context={**functions, "llm": llm})
+        if checkpoint_dir
+        else None,
+        experiment_controller=TerminalController(),
+        evaluation_policy=evaluation_policy,
+        replacement_policy=replacement_policy,
+    )
+
+
 def _haiku_context(llm: BaseChatModel, task: HumanMessage) -> EvaluationContext:
     config = llm_to_config(llm)
     return EvaluationContext(
@@ -266,7 +385,7 @@ def _haiku_context(llm: BaseChatModel, task: HumanMessage) -> EvaluationContext:
         temperature=config.get("temperature"),
         max_tokens=config.get("max_tokens"),
         judge=config.get("model", llm._llm_type),
-        rubric_version="syllables-and-significance-v1",
+        rubric_version=f"{RUBRIC_VERSION}+{SYLLABLE_BACKEND}",
         schema_version="HaikuOutput-v1",
     )
 

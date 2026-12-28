@@ -46,6 +46,8 @@ class PhaseReport(BaseModel):
     interrupted_count: int = 0
     local_count: int = 0
     complete_count: int = 0
+    pruned_count: int = 0
+    skipped_stages: int = 0
     stop_reason: str | None = None
 
 
@@ -76,6 +78,8 @@ class GenomeSnapshotRecord(BaseModel):
     parent_ids: list[str] = Field(default_factory=list)
     operator_name: str = "seed"
     generation_created: int = 0
+    evaluation_status: str = "pending"
+    pruned: dict[str, Any] | None = None
     genome_type: str | None = None
     phenotype: Any
     fitness: float | None = None
@@ -399,6 +403,10 @@ class SqliteCheckpointer(Checkpointer[P, Inv]):
             parent_ids=raw.get("parent_ids", []),
             operator_name=raw.get("operator_name", "seed"),
             generation_created=raw.get("generation_created", 0),
+            evaluation_status="pruned"
+            if raw.get("pruned")
+            else ("complete" if raw.get("evaluation") is not None else "pending"),
+            pruned=raw.get("pruned"),
             genome_type=raw.get("genome_type"),
             phenotype=phenotype,
             fitness=raw.get("evaluation"),
